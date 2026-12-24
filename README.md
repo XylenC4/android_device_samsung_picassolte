@@ -11,6 +11,19 @@ Put `local_manifests/picassolte.xml` into `.repo/local_manifests/`, sync, then:
 `bacon` and `recoveryimage` do not fit the 13.6 MB recovery partition; keep
 TWRP 3.3.1 as recovery.
 
+Branches:
+
+- `main`: daily build. SELinux enforcing, adb needs the usual RSA
+  authorization. Needs the kernel with `CONFIG_TMPFS_XATTR=y` (kernel branch
+  `picasso`), because `/metadata` is a tmpfs on this device.
+- `dev`: bring-up/debug. Same policy, but SELinux permissive
+  (`androidboot.selinux=permissive`); build it with `WITH_ADB_INSECURE=true`
+  for adb without authorization.
+
+Known issue: the sensors (accelerometer, gyro, compass, light) are probed by
+the kernel, but the Samsung `sensors.msm8974.so` blob reports no sensors to
+Android 16, so there is no auto-rotation.
+
 ## Flash (Heimdall, Download mode)
 
     simg2img system.img system.raw.img
