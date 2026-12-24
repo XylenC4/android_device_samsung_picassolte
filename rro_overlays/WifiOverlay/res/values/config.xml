@@ -8,7 +8,7 @@
     <!-- Default hotspot name (Wi-Fi adds "_" and four random digits). -->
     <string name="wifi_tether_configure_ssid_default" translatable="false">Galaxy Tab Pro</string>
 
-    <!-- prima supports scheduled scans (FEATURE_WLAN_SCAN_PNO). Without this,
+    <!-- bcmdhd (BCM4339) supports scheduled scans (WL_SCHED_SCAN). Without this,
          PNO is "not supported" and Wi-Fi never reconnects with the screen off. -->
     <bool translatable="false" name="config_wifi_background_scan_support">true</bool>
 
