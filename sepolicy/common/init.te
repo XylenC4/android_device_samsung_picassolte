@@ -1,0 +1,2 @@
+# /metadata is a tmpfs mounted with rootcontext=metadata_file (init.target.rc)
+allow init metadata_file:filesystem { mount getattr relabelfrom relabelto };

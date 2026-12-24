@@ -1,0 +1,6 @@
+# netmgrd runs iptables (through sh)
+allow netmgrd system_file:file { rx_file_perms lock };
+allow netmgrd shell_exec:file rx_file_perms;
+allow netmgrd self:capability dac_override;
+allow netmgrd bpfloader:bpf prog_run;
+get_prop(netmgrd, default_prop)

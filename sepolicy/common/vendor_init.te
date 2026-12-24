@@ -1,0 +1,4 @@
+# init.qcom.rc: vm/swappiness (zram), kernel/sched_wake_to_idle
+allow vendor_init proc_vendor_tuning:file w_file_perms;
+# vendor.rild.libpath from /vendor/build.prop
+set_prop(vendor_init, vendor_rild_libpath_prop)

@@ -1,0 +1,11 @@
+# The camera HAL (provider 2.4 passthrough, legacy camera.msm8974) runs inside
+# cameraserver on this device.
+allow cameraserver vendor_file:file { rx_file_perms map };
+allow cameraserver video_device:chr_file rw_file_perms;
+allow cameraserver sysfs_camera:dir search;
+allow cameraserver sysfs_camera:file rw_file_perms;
+allow cameraserver camera_socket:dir search;
+allow cameraserver camera_socket:sock_file write;
+allow cameraserver mm-qcamerad:unix_dgram_socket sendto;
+get_prop(cameraserver, vendor_camera_remapid_prop)
+get_prop(cameraserver, vendor_default_prop)

@@ -1,0 +1,2 @@
+get_prop(surfaceflinger, boot_animation_prop)
+get_prop(surfaceflinger, vendor_default_prop)

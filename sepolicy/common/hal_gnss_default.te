@@ -1,0 +1,2 @@
+# gps.conf is installed to /system/etc
+allow hal_gnss_default system_file:file r_file_perms;

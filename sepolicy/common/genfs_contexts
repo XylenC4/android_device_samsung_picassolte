@@ -1,0 +1,6 @@
+# Kernel 3.4 exposes the device tree under /proc, not /sys/firmware
+genfscon proc /device-tree/firmware/android u:object_r:sysfs_dt_firmware_android:s0
+genfscon proc /sys/vm/swappiness u:object_r:proc_vendor_tuning:s0
+# doubletap2wake
+genfscon sysfs /android_touch u:object_r:sysfs_hal_pwr:s0
+genfscon proc /sys/kernel/sched_wake_to_idle u:object_r:proc_vendor_tuning:s0
