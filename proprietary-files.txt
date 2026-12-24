@@ -42,6 +42,7 @@ vendor/firmware/cpp_firmware_v1_1_6.fw
 vendor/firmware/cpp_firmware_v1_2_0.fw
 vendor/lib/hw/camera.vendor.msm8974.so
 vendor/lib/hw/sensors.msm8974.so
+vendor/lib/hw/sensors.vendor.msm8974.so
 vendor/lib/libOmxAacDec.so
 vendor/lib/libOmxAmrwbplusDec.so
 vendor/lib/libOmxEvrcDec.so
