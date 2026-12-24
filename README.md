@@ -20,9 +20,9 @@ Branches:
   (`androidboot.selinux=permissive`); build it with `WITH_ADB_INSECURE=true`
   for adb without authorization.
 
-Known issue: the sensors (accelerometer, gyro, compass, light) are probed by
-the kernel, but the Samsung `sensors.msm8974.so` blob reports no sensors to
-Android 16, so there is no auto-rotation.
+Sensors: `sensors.msm8974.so` is the multihal; it loads Samsung's
+`sensors.vendor.msm8974.so` (from the LineageOS 18.1 picassolte build) as
+configured in `/vendor/etc/sensors/_hals.conf`.
 
 ## Flash (Heimdall, Download mode)
 
