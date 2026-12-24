@@ -26,6 +26,7 @@ import androidx.preference.PreferenceManager
 class BatteryGuardApp : Application() {
 
     private var lowSince = 0L
+    private var lastWarned = -1
     private val handler = Handler(Looper.getMainLooper())
     private val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
 
@@ -47,6 +48,7 @@ class BatteryGuardApp : Application() {
         val prefs = PreferenceManager.getDefaultSharedPreferences(this)
         if (!prefs.getBoolean(KEY_ENABLED, false)) {
             lowSince = 0
+            lastWarned = -1
             return
         }
         val threshold = prefs.getInt(KEY_LEVEL, DEFAULT_LEVEL).coerceIn(MIN_LEVEL, MAX_LEVEL)
@@ -55,6 +57,24 @@ class BatteryGuardApp : Application() {
         val percent = if (level >= 0 && scale > 0) level * 100 / scale else -1
         val voltage = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)
         val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+
+        // Full screen warning at threshold + offset, again every WARN_STEP % lower
+        val warnLevel = threshold + prefs.getInt(KEY_WARN_OFFSET, DEFAULT_WARN_OFFSET)
+            .coerceIn(MIN_WARN_OFFSET, MAX_WARN_OFFSET)
+        if (plugged || percent < 0 || percent > warnLevel) {
+            lastWarned = -1
+        } else if (percent > threshold &&
+                (lastWarned < 0 || percent <= lastWarned - WARN_STEP)) {
+            lastWarned = percent
+            Log.i(TAG, "Warning: $percent % (warn at $warnLevel %, off at $threshold %)")
+            try {
+                startActivity(Intent(this, LowBatteryWarningActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra(LowBatteryWarningActivity.EXTRA_LEVEL, percent))
+            } catch (e: Exception) {
+                Log.e(TAG, "Cannot show the low battery warning", e)
+            }
+        }
 
         val low = !plugged &&
             ((percent in 0..threshold) || (voltage in 1 until VOLTAGE_FLOOR_MV))
@@ -86,9 +106,14 @@ class BatteryGuardApp : Application() {
         const val KEY_ENABLED = "guard_enabled"
         const val KEY_LEVEL = "guard_level"
         const val DEFAULT_LEVEL = 10
+        const val KEY_WARN_OFFSET = "guard_warn_offset"
+        const val DEFAULT_WARN_OFFSET = 10
+        const val MIN_WARN_OFFSET = 5
+        const val MAX_WARN_OFFSET = 20
+        private const val WARN_STEP = 5
         const val MIN_LEVEL = 5
         const val MAX_LEVEL = 30
-        private const val VOLTAGE_FLOOR_MV = 3550
+        private const val VOLTAGE_FLOOR_MV = 3400
         private const val BOOT_GRACE_MS = 120_000L
         private const val CONFIRM_MS = 60_000L
     }

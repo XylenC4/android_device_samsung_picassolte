@@ -6,5 +6,11 @@
     <string name="guard_intro">Turns the tablet off when it is not charging and the battery level drops to the selected value. A deeply drained battery can leave this tablet stuck restarting in charging mode.</string>
     <string name="guard_enable_title">Use low battery power-off</string>
     <string name="guard_level_title">Turn off at battery level (%)</string>
-    <string name="guard_footer">The tablet also turns off if the battery voltage stays below 3.55 V. Nothing happens in the first 2 minutes after starting or while charging.</string>
+    <string name="guard_footer">The tablet also turns off if the battery voltage stays below 3.40 V. Nothing happens in the first 2 minutes after starting or while charging.</string>
+    <string name="guard_warn_title">Full screen warning (% above power-off level)</string>
+    <string name="guard_warn_summary">Shows a full screen warning at power-off level + this value, again every 5 % lower</string>
+    <string name="warn_title">Battery low!</string>
+    <string name="warn_text">The device will turn off soon. Charge!</string>
+    <string name="warn_level">Battery: %1$d %%</string>
+    <string name="warn_ok">OK</string>
 </resources>

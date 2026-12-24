@@ -48,10 +48,26 @@ can write the superblock back and /data then stays unmounted.
 ## Low battery power-off
 
 Settings > Battery > "Bei niedrigem Akkustand ausschalten" (BatteryGuard,
-system_ext priv-app, off by default). When enabled, the tablet turns off if it
-is not charging and the level drops to the chosen 5-30 % (default 10 %), or
-the voltage stays below 3.55 V, confirmed over 60 s and not in the first
-2 minutes after boot. A deeply drained battery can leave the tablet stuck
-restarting in charging mode (only disconnecting the touch ribbon cables let
-it charge again). Test: enable, `dumpsys battery unplug; dumpsys battery set
-level <below limit>`; the boot reason is then `shutdown,battery_guard_low_battery`.
+system_ext priv-app, off by default). When enabled, and the tablet is not
+charging:
+
+- at power-off level + 5-20 % (default +10 %) a full screen red warning
+  ("Akku fast leer! Das Gerät schaltet sich bald aus. Bitte aufladen!") opens,
+  also over the lock screen, with vibration and the notification sound; it
+  shows again every 5 % lower and closes when a charger is connected;
+- at the power-off level (5-30 %, default 10 %), or when the voltage stays
+  below 3.40 V, it turns off. The condition must hold for 60 s, and the
+  power-off never happens in the first 2 minutes after boot.
+
+A deeply drained battery can leave the tablet stuck restarting in charging
+mode (only disconnecting the touch ribbon cables let it charge again). This
+battery sags to ~3.54 V at 45 % under load, so the voltage floor must stay
+well below that.
+
+Test: enable, `dumpsys battery unplug; dumpsys battery set level <n>`
+(`dumpsys battery reset` afterwards). After a power-off the boot reason is
+`shutdown,battery_guard_low_battery`.
+
+Updating a system app in place (adb, no reflash): raise `versionCode` and
+`rm -rf /data/system/package_cache/*` before rebooting, or the package
+manager keeps the old manifest.

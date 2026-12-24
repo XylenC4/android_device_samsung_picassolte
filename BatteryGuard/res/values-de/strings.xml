@@ -6,5 +6,11 @@
     <string name="guard_intro">Schaltet das Tablet aus, wenn es nicht lädt und der Akkustand auf den gewählten Wert fällt. Ein tiefentladener Akku kann dazu führen, dass das Tablet im Lademodus ständig neu startet.</string>
     <string name="guard_enable_title">Bei niedrigem Akkustand ausschalten</string>
     <string name="guard_level_title">Ausschalten bei Akkustand (%)</string>
-    <string name="guard_footer">Das Tablet schaltet sich auch aus, wenn die Akkuspannung unter 3,55 V bleibt. In den ersten 2 Minuten nach dem Start und während des Ladens passiert nichts.</string>
+    <string name="guard_footer">Das Tablet schaltet sich auch aus, wenn die Akkuspannung unter 3,40 V bleibt. In den ersten 2 Minuten nach dem Start und während des Ladens passiert nichts.</string>
+    <string name="guard_warn_title">Vollbild-Warnung (% über dem Ausschaltwert)</string>
+    <string name="guard_warn_summary">Zeigt eine Vollbild-Warnung bei Ausschaltwert + diesem Wert, erneut alle 5 % darunter</string>
+    <string name="warn_title">Akku fast leer!</string>
+    <string name="warn_text">Das Gerät schaltet sich bald aus. Bitte aufladen!</string>
+    <string name="warn_level">Akkustand: %1$d %%</string>
+    <string name="warn_ok">OK</string>
 </resources>
