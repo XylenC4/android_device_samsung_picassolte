@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <remote name="spin" fetch="https://github.com/SpinStudios77" revision="lineage-23.2" />
+  <remote name="valera" fetch="https://github.com/Valera1978" />
+  <remove-project name="LineageOS/android_art" />
+  <project path="art" name="android_art" remote="spin" />
+  <remove-project name="LineageOS/android_bionic" />
+  <project path="bionic" name="android_bionic" remote="spin" />
+  <remove-project name="LineageOS/android_external_setupcompat" />
+  <project path="external/setupcompat" name="android_external_setupcompat" remote="spin" />
+  <remove-project name="LineageOS/android_frameworks_av" />
+  <project path="frameworks/av" name="android_frameworks_av" remote="spin" />
+  <remove-project name="LineageOS/android_frameworks_base" />
+  <project path="frameworks/base" name="android_frameworks_base" remote="spin" />
+  <remove-project name="LineageOS/android_frameworks_native" />
+  <project path="frameworks/native" name="android_frameworks_native" remote="spin" />
+  <remove-project name="LineageOS/android_frameworks_opt_telephony" />
+  <project path="frameworks/opt/telephony" name="android_frameworks_opt_telephony" remote="spin" />
+  <remove-project name="LineageOS/android_hardware_lineage_interfaces" />
+  <project path="hardware/lineage/interfaces" name="android_hardware_lineage_interfaces" remote="spin" />
+  <remove-project name="LineageOS/android_lineage-sdk" />
+  <project path="lineage-sdk" name="android_lineage-sdk" remote="spin" />
+  <remove-project name="LineageOS/android_packages_apps_Aperture" />
+  <project path="packages/apps/Aperture" name="android_packages_apps_Aperture" remote="spin" />
+  <remove-project name="LineageOS/android_packages_apps_AudioFX" />
+  <project path="packages/apps/AudioFX" name="android_packages_apps_AudioFX" remote="spin" />
+  <remove-project name="LineageOS/android_packages_apps_EmergencyInfo" />
+  <project path="packages/apps/EmergencyInfo" name="android_packages_apps_EmergencyInfo" remote="spin" />
+  <remove-project name="LineageOS/android_packages_apps_FlipFlap" />
+  <project path="packages/apps/FlipFlap" name="android_packages_apps_FlipFlap" remote="spin" />
+  <remove-project name="LineageOS/android_packages_apps_Launcher3" />
+  <project path="packages/apps/Launcher3" name="android_packages_apps_Launcher3" remote="spin" />
+  <remove-project name="LineageOS/android_packages_apps_LineageParts" />
+  <project path="packages/apps/LineageParts" name="android_packages_apps_LineageParts" remote="spin" />
+  <remove-project name="LineageOS/android_packages_apps_Settings" />
+  <project path="packages/apps/Settings" name="android_packages_apps_Settings" remote="spin" />
+  <remove-project name="LineageOS/android_packages_apps_ThemePicker" />
+  <project path="packages/apps/ThemePicker" name="android_packages_apps_ThemePicker" remote="spin" />
+  <remove-project name="LineageOS/android_packages_apps_Updater" />
+  <project path="packages/apps/Updater" name="android_packages_apps_Updater" remote="spin" />
+  <remove-project name="LineageOS/android_packages_modules_Connectivity" />
+  <project path="packages/modules/Connectivity" name="android_packages_modules_Connectivity" remote="spin" />
+  <remove-project name="LineageOS/android_packages_modules_Wifi" />
+  <project path="packages/modules/Wifi" name="android_packages_modules_Wifi" remote="spin" />
+  <remove-project name="LineageOS/android_packages_providers_MediaProvider" />
+  <project path="packages/providers/MediaProvider" name="android_packages_providers_MediaProvider" remote="spin" />
+  <remove-project name="LineageOS/android_system_core" />
+  <project path="system/core" name="android_system_core" remote="spin" />
+  <remove-project name="LineageOS/android_system_sepolicy" />
+  <project path="system/sepolicy" name="android_system_sepolicy" remote="spin" />
+  <remove-project name="LineageOS/android_vendor_lineage" />
+  <project path="vendor/lineage" name="android_vendor_lineage" remote="spin" />
+  <remove-project name="platform/system/tools/mkbootimg" />
+  <project path="system/tools/mkbootimg" name="android_system_tools_mkbootimg" remote="spin" />
+  <project path="device/qcom/sepolicy-legacy" name="android_device_qcom_sepolicy-legacy" remote="spin" />
+  <project path="hardware/samsung" name="android_hardware_samsung" remote="spin" />
+  <project path="device/samsung/msm8974-common" name="android_device_samsung_msm8974-common" remote="spin" />
+  <project path="kernel/samsung/msm8974" name="android_kernel_samsung_msm8974" remote="spin" clone-depth="300" />
+  <project path="vendor/samsung" name="proprietary_vendor_samsung" remote="spin" />
+  <project path="device/samsung/qcom-common" name="LineageOS/android_device_samsung_qcom-common" remote="github" revision="lineage-22.2" />
+  <project path="hardware/sony/timekeep" name="LineageOS/android_hardware_sony_timekeep" remote="github" />
+  <project path="packages/apps/FaceUnlock" name="android_packages_apps_FaceUnlock" remote="spin" />
+  <remove-project name="platform/external/tensorflow" />
+  <project path="external/tensorflow" name="android_external_tensorflow" remote="spin" />
+  <project path="external/yifan" name="android_external_yifan" remote="spin" />
+  <remove-project name="LineageOS/android_hardware_qcom_audio" />
+  <remove-project name="LineageOS/android_hardware_qcom_media" />
+  <remove-project name="LineageOS/android_vendor_qcom_opensource_agm" />
+  <remove-project name="LineageOS/android_vendor_qcom_opensource_audioreach-graphservices" />
+  <remove-project name="LineageOS/android_vendor_qcom_opensource_arpal-lx" />
+  <remove-project name="LineageOS/android_hardware_qcom_audio-ar" />
+  <remove-project name="LineageOS/android_vendor_qcom_opensource_data-ipa-cfg-mgr" />
+  <remove-project name="LineageOS/android_vendor_qcom_opensource_dataipa" />
+  <remove-project name="LineageOS/android_vendor_qcom_opensource_display-core" />
+  <remove-project name="LineageOS/android_vendor_qcom_opensource_display-intf" />
+  <remote name="wunder" fetch="https://github.com/WunderWungiel" />
+  <project path="hardware/qcom-caf/msm8974/display" name="android_hardware_qcom_display" remote="spin" revision="lineage-23.2" />
+  <project path="hardware/qcom-caf/msm8974/audio" name="android_hardware_qcom_audio" remote="wunder" revision="lineage-22.2-caf-msm8974" />
+  <project path="hardware/qcom-caf/msm8974/media" name="android_hardware_qcom_media" remote="wunder" revision="lineage-22.2-caf-msm8974" />
+  <remove-project path="hardware/qcom-caf/msm8953/display" />
+  <remove-project path="hardware/qcom-caf/msm8998/display" />
+  <remove-project path="hardware/qcom-caf/sdm660/display" />
+  <remove-project path="hardware/qcom-caf/sdm845/display" />
+  <remove-project path="hardware/qcom-caf/sm8150/display" />
+  <remove-project path="hardware/qcom-caf/sm8250/display" />
+  <remove-project path="hardware/qcom-caf/sm8350/display" />
+  <remove-project path="hardware/qcom-caf/sm8450/display" />
+  <remove-project path="hardware/qcom-caf/sm8450-6.6/display/hal" />
+  <remove-project path="hardware/qcom-caf/sm8550/display" />
+  <remove-project path="hardware/qcom-caf/sm8650/display" />
+  <remove-project path="hardware/qcom-caf/sm8750/display/hal" />
+  <remove-project name="LineageOS/android_hardware_qcom_wlan" path="hardware/qcom-caf/wlan" />
+  <project path="hardware/qcom-caf/wlan" name="android_hardware_qcom_wlan" remote="spin" revision="lineage-23.2-hlte" />
+  <project path="system/tools/dtbtool" name="LineageOS/android_system_tools_dtbtool" remote="github" revision="lineage-24.0" />
+</manifest>

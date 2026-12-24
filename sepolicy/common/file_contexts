@@ -1,0 +1,14 @@
+# device nodes
+/dev/shtc1_sensor                                       u:object_r:sensors_device:s0
+
+# efs files
+/efs/hw_offset                                          u:object_r:sensors_efs_file:s0
+
+# sysfs
+/sys/devices(/.*)?/input/input[2-4]/enabled             u:object_r:sysfs_hal_pwr:s0
+
+# Sensor Library
+/(vendor|system/vendor)/lib/libsensirion_h_2.so         u:object_r:vendor_sensor_lib_file:s0
+/(vendor|system/vendor)/bin/hw/vendor\.lineage\.touch-service\.samsung    u:object_r:hal_lineage_touch_default_exec:s0
+/(vendor|system/vendor)/bin/hw/android\.hardware\.ir-service\.samsung    u:object_r:hal_ir_default_exec:s0
+/(vendor|system/vendor)/bin/hw/vendor\.lineage\.livedisplay-service\.samsung-qcom    u:object_r:hal_lineage_livedisplay_sysfs_exec:s0

@@ -1,0 +1,13 @@
+//
+// Copyright (C) 2026 The LineageOS Project
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+// Replaces libmedia.so for libril-qc-qmi-1.so (see blob_fixup).
+cc_library_shared {
+    name: "libshim_qcril",
+    vendor: true,
+    srcs: ["qcril.c"],
+    shared_libs: ["libutils"],
+}

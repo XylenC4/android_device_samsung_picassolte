@@ -1,0 +1,95 @@
+# Audio
+audio.offload.pcm.16bit.enable=true
+audio.offload.pcm.24bit.enable=true
+media.aac_51_output_enabled=true
+mm.enable.smoothstreaming=true
+persist.vendor.audio.fluence.speaker=true
+persist.vendor.audio.fluence.voicecall=true
+persist.vendor.audio.fluence.voicerec=false
+ro.vendor.audio.sdk.fluencetype=fluence
+tunnel.audio.encode=true
+vendor.audio.av.streaming.offload.enable=true
+vendor.audio.offload.gapless.enabled=true
+vendor.audio.offload.multiple.enabled=true
+vendor.voice.path.for.pcm.voip=true
+
+# Volume steps (ring steps also need config_audio_ring_vol_steps in the overlay)
+ro.config.media_vol_steps=25
+ro.config.vc_call_vol_steps=7
+ro.config.ring_vol_steps=15
+ro.config.alarm_vol_steps=15
+
+# Camera
+camera2.portability.force_api=1
+
+# Display: Night Light tinted in hardware (KCAL) by LiveDisplay, not with a SurfaceFlinger
+# color matrix, which HWC 1.5 can't apply (it forces GPU composition of every frame)
+ro.livedisplay.night_light_hw=true
+# Same for Extra dim (reduce bright colors)
+ro.livedisplay.extra_dim_hw=true
+
+# Dalvik heap
+dalvik.vm.heapstartsize=16m
+dalvik.vm.heapgrowthlimit=192m
+# 384m, not 512m: ART reserves twice this in every 32-bit process (incl. system_server); 512m
+# left system_server's address space so full that allocations failed and it crashed.
+dalvik.vm.heapsize=384m
+dalvik.vm.heaptargetutilization=0.75
+dalvik.vm.heapminfree=2m
+dalvik.vm.heapmaxfree=8m
+# Address range for compiled code and its data, per process and once more for the zygote's. The
+# default is 64m, but even system_server uses only 2 MB after a day, and 32-bit apps need the space.
+dalvik.vm.jitmaxsize=32m
+
+# Don't load the heap profiler (Perfetto hprof, a developer tool) into every process. userdebug
+# builds do by default: 15 ms per app start, one more thread per process, and some apps crashed in
+# it. Set to true and restart to use it.
+dalvik.vm.perfetto_hprof=false
+dalvik.vm.perfetto_javaheap=false
+
+# GPS
+persist.gps.qc_nlp_in_use=0
+ro.gps.agps_provider=1
+ro.qc.sdk.izat.premium_enabled=0
+ro.qc.sdk.izat.service_mask=0x0
+
+# perf api
+ro.vendor.extension_library=/vendor/lib/libqti-perfd-client.so
+
+# NFC
+ro.nfc.port=I2C
+
+# Radio
+persist.data.netmgrd.qos.enable=true
+persist.data.qmi.adb_logmask=0
+persist.radio.add_power_save=1
+vendor.rild.libpath=/system/vendor/lib/libsec-ril.so
+ro.ril.telephony.qan_resp_strings=6
+ro.telephony.mms_data_profile=5
+
+# Recovery
+ro.recovery.skip_ev_rel_input=true
+
+# Sensors
+debug.sensors=1
+
+# Off-mode charging: the charger uses its built-in health code (the same stock implementation as
+# our health HAL service) instead of looking the service up: on this 3.4 kernel hwservicemanager
+# stopped answering when the charger asked before the HAL registered, and the charging animation
+# never started (the bootloader's battery picture stayed on screen)
+ro.charger.use_builtin_health=true
+
+# Thermal: thermal-engine logs every sensor reading and every cap it sets at info level, up to
+# ~90 lines/s while throttling; keep only its warnings and errors
+log.tag.ThermalEngine=W
+
+# Vendor security patch level
+ro.lineage.build.vendor_security_patch=2016-06-01
+
+# Wifi
+wifi.interface=wlan0
+
+# Bpf
+ro.kernel.ebpf.supported=false
+# S Pen: show the hover spot under a hovering pen (AOSP default is no icon)
+ro.input.stylus_hover_spot=true
