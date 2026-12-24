@@ -16,8 +16,24 @@ TWRP 3.3.1 as recovery.
     simg2img system.img system.raw.img
     heimdall flash --BOOT boot.img --SYSTEM system.raw.img
 
-GApps (MindTheGapps 16.0.0 arm) are not part of the build; sideload the zip
-in TWRP after the system is flashed.
+GApps (MindTheGapps 16.0.0 arm) are not part of the build. TWRP 3.3.1 does
+not work after Android 16 has run (see below), so they were installed from
+the running system with root adb, doing what the zip's update-binary does:
+unzip `system/*`, `mount -o remount,rw /`, chmod 0755 dirs / 0644 files,
+chown root:root, chcon `system_file`, generate `addon.d/30-gapps.sh`,
+`cp -a ./* /system/`, remove `/system/system_ext/priv-app/Provision`.
+Push big files over WiFi adb; USB passthrough to the build VM drops on long
+transfers.
+
+## Factory reset without recovery
+
+`/data` is `formattable`: zero its start and Android formats it on boot.
+
+    adb reboot download
+    heimdall flash --USERDATA zero4m.img     # 4 MB of zeros
+
+Do not `dd` the block device from the running system: the running kernel
+can write the superblock back and /data then stays unmounted.
 
 ## Recovery notes
 
