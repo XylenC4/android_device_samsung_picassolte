@@ -489,10 +489,13 @@ on property:sys.boot_completed=1
     write /sys/devices/system/cpu/cpu2/online 1
     write /sys/devices/system/cpu/cpu3/online 1
 
-    # Hotplug: the user's settings (2026-12-21) - LOLZ's blu_plug, keeping at least 2 cores
-    # online, adding cores above 85 % load (its default threshold)
-    write /sys/module/blu_plug/parameters/min_online 2
-    write /sys/module/blu_plug/parameters/enabled 1
+    # No hotplug: keep all 4 cores online (blu_plug off). With blu_plug keeping
+    # 2 cores online, cold starts were slower (Camera 1.35-1.42 s -> 1.09-1.22 s,
+    # Play Store 1.9-2.1 s -> 1.3-1.6 s with 4 cores); scrolling was unchanged.
+    write /sys/module/blu_plug/parameters/enabled 0
+    write /sys/devices/system/cpu/cpu1/online 1
+    write /sys/devices/system/cpu/cpu2/online 1
+    write /sys/devices/system/cpu/cpu3/online 1
 
     # Let a waking task look for an idle core. With 0 (the kernel's default) it stays on the core
     # that woke it, so an app's main thread and its RenderThread kept waiting for each other while
