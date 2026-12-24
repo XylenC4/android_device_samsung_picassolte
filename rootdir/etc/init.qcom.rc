@@ -129,10 +129,10 @@ on boot
     chown wifi wifi /sys/module/dhd/parameters/firmware_path
     chown wifi wifi /sys/module/dhd/parameters/nvram_path
 
-    # No zram swap (dropped 2026-12-17, the user preferred the phone without it):
-    # swapping cost kswapd CPU time (126 s in 1 h 36 min) and swap-in stalls on
-    # this 3.4 kernel. Without swap, 3 GB keeps 20-30 apps cached; when far more
-    # pile up, the low memory killer closes a batch of cached apps instead.
+    # zram swap, 50% of RAM, LZ4 (swapon_all on boot_completed). The Tab Pro
+    # has 1.8 GB; with GApps and no swap, kswapd used ~30 s CPU per 3 min and
+    # app code was re-read from eMMC constantly (load ~9). With zram (about 3:1
+    # compression) kswapd used 6.9 s per 3 min and the load dropped to ~3.7.
     # lmk_fast_run 0: with 1, while kswapd balanced the 552 MB lowmem zone the
     # in-kernel low memory killer counted only that zone's free and file pages,
     # and it killed cached apps in bursts with 1.2 GB available (10 in 3 s; 10-14
@@ -403,6 +403,9 @@ on property:wlan.driver.status=ok
     start macloader
 
 on property:sys.boot_completed=1
+    write /sys/block/zram0/comp_algorithm lz4
+    write /proc/sys/vm/swappiness 100
+    swapon_all /vendor/etc/fstab.qcom
     write /sys/block/mmcblk0/queue/scheduler row
 
     # The kernel boots at the stock 2.2656 GHz (some phones overheated and restarted in a loop
