@@ -2,6 +2,7 @@
 <manifest>
   <remote name="spin" fetch="https://github.com/SpinStudios77" revision="lineage-23.2" />
   <remote name="valera" fetch="https://github.com/Valera1978" />
+  <remote name="xylen" fetch="https://github.com/XylenC4" />
   <remove-project name="LineageOS/android_art" />
   <project path="art" name="android_art" remote="spin" />
   <remove-project name="LineageOS/android_bionic" />
@@ -54,8 +55,9 @@
   <project path="system/tools/mkbootimg" name="android_system_tools_mkbootimg" remote="spin" />
   <project path="device/qcom/sepolicy-legacy" name="android_device_qcom_sepolicy-legacy" remote="spin" />
   <project path="hardware/samsung" name="android_hardware_samsung" remote="spin" />
-  <project path="device/samsung/msm8974-common" name="android_device_samsung_msm8974-common" remote="spin" />
-  <project path="kernel/samsung/msm8974" name="android_kernel_samsung_msm8974" remote="spin" clone-depth="300" />
+  <project path="device/samsung/msm8974-common" name="android_device_samsung_msm8974-common" remote="xylen" revision="picassolte-23.2" />
+  <project path="device/samsung/picassolte" name="android_device_samsung_picassolte" remote="xylen" revision="main" />
+  <project path="kernel/samsung/msm8974" name="android_kernel_samsung_msm8974" remote="xylen" revision="picasso" clone-depth="300" />
   <project path="vendor/samsung" name="proprietary_vendor_samsung" remote="spin" />
   <project path="device/samsung/qcom-common" name="LineageOS/android_device_samsung_qcom-common" remote="github" revision="lineage-22.2" />
   <project path="hardware/sony/timekeep" name="LineageOS/android_hardware_sony_timekeep" remote="github" />
