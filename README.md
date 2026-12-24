@@ -11,7 +11,8 @@ codename `picassolte`, Qualcomm MSM8974, 32-bit)**.
 
 ## Status
 
-Working: display, touch, Wi-Fi (2.4 and 5 GHz), Bluetooth, LTE data, SMS,
+Working: display, touch, Wi-Fi (2.4 and 5 GHz; reconnects to saved networks
+with the screen off), Bluetooth, LTE data, SMS,
 front and rear camera, video recording, audio and volume, vibration, sensors
 (accelerometer, gyroscope, compass, light, grip), GPS, zram,
 SELinux enforcing, low battery power-off (BatteryGuard, see below).
