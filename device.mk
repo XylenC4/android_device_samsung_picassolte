@@ -222,3 +222,7 @@ PRODUCT_PACKAGES += \
     android.hardware.radio@1.5.vendor \
     android.hardware.radio@1.6.vendor \
     android.hardware.radio.deprecated@1.0.vendor
+
+# Low battery power-off (Settings > Battery)
+PRODUCT_PACKAGES += \
+    BatteryGuard

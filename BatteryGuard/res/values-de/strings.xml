@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Akkuschutz</string>
+    <string name="guard_title">Bei niedrigem Akkustand ausschalten</string>
+    <string name="guard_summary">Ausschalten, bevor der Akku ganz leer ist</string>
+    <string name="guard_intro">Schaltet das Tablet aus, wenn es nicht lädt und der Akkustand auf den gewählten Wert fällt. Ein tiefentladener Akku kann dazu führen, dass das Tablet im Lademodus ständig neu startet.</string>
+    <string name="guard_enable_title">Bei niedrigem Akkustand ausschalten</string>
+    <string name="guard_level_title">Ausschalten bei Akkustand (%)</string>
+    <string name="guard_footer">Das Tablet schaltet sich auch aus, wenn die Akkuspannung unter 3,55 V bleibt. In den ersten 2 Minuten nach dem Start und während des Ladens passiert nichts.</string>
+</resources>

@@ -1,0 +1,28 @@
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+android_app {
+    name: "BatteryGuard",
+    defaults: ["SettingsLibDefaults"],
+    srcs: ["src/**/*.kt"],
+    certificate: "platform",
+    platform_apis: true,
+    privileged: true,
+    system_ext_specific: true,
+    static_libs: ["androidx.preference_preference"],
+    required: ["privapp-permissions-batteryguard"],
+
+    optimize: {
+        optimize: true,
+        shrink_resources: true,
+    },
+}
+
+prebuilt_etc {
+    name: "privapp-permissions-batteryguard",
+    system_ext_specific: true,
+    relative_install_path: "permissions",
+    src: "privapp-permissions-batteryguard.xml",
+    filename_from_src: true,
+}

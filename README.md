@@ -44,3 +44,14 @@ can write the superblock back and /data then stays unmounted.
   (Home + Volume Down + Power) does not work, disconnect the battery
   connector inside the tablet briefly. After reconnecting it, the key combo
   boots into Download mode.
+
+## Low battery power-off
+
+Settings > Battery > "Bei niedrigem Akkustand ausschalten" (BatteryGuard,
+system_ext priv-app, off by default). When enabled, the tablet turns off if it
+is not charging and the level drops to the chosen 5-30 % (default 10 %), or
+the voltage stays below 3.55 V, confirmed over 60 s and not in the first
+2 minutes after boot. A deeply drained battery can leave the tablet stuck
+restarting in charging mode (only disconnecting the touch ribbon cables let
+it charge again). Test: enable, `dumpsys battery unplug; dumpsys battery set
+level <below limit>`; the boot reason is then `shutdown,battery_guard_low_battery`.
