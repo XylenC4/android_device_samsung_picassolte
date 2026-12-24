@@ -55,7 +55,7 @@ charging:
   ("Akku fast leer! Das Gerät schaltet sich bald aus. Bitte aufladen!") opens,
   also over the lock screen, with vibration and the notification sound; it
   shows again every 5 % lower and closes when a charger is connected;
-- at the power-off level (5-30 %, default 10 %), or when the voltage stays
+- at the power-off level (5-30 %, default 15 %), or when the voltage stays
   below 3.40 V, it turns off. The condition must hold for 60 s, and the
   power-off never happens in the first 2 minutes after boot.
 

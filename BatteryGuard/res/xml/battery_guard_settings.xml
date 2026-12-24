@@ -14,7 +14,7 @@
         android:title="@string/guard_enable_title" />
 
     <SeekBarPreference
-        android:defaultValue="10"
+        android:defaultValue="15"
         android:dependency="guard_enabled"
         android:key="guard_level"
         android:max="30"

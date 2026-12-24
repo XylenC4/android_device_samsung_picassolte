@@ -105,7 +105,7 @@ class BatteryGuardApp : Application() {
         private const val TAG = "BatteryGuard"
         const val KEY_ENABLED = "guard_enabled"
         const val KEY_LEVEL = "guard_level"
-        const val DEFAULT_LEVEL = 10
+        const val DEFAULT_LEVEL = 15
         const val KEY_WARN_OFFSET = "guard_warn_offset"
         const val DEFAULT_WARN_OFFSET = 10
         const val MIN_WARN_OFFSET = 5
