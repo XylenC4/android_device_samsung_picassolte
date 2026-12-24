@@ -207,8 +207,12 @@ PRODUCT_VENDOR_PROPERTIES += \
     vendor.rild.libpath=/vendor/lib/libril-qc-qmi-1.so \
     rild.libpath=/vendor/lib/libril-qc-qmi-1.so \
     ro.telephony.default_network=9 \
+    persist.qcril.disable_retry=true
+
+# radio_prop is a platform property: vendor init may not set it under
+# enforcing, so these go into the system build.prop (rild can read them).
+PRODUCT_SYSTEM_PROPERTIES += \
     persist.radio.apm_sim_not_pwdn=1 \
-    persist.qcril.disable_retry=true \
     ril.subscription.types=NV,RUIM \
     ro.ril.telephony.mqanelements=5
 
