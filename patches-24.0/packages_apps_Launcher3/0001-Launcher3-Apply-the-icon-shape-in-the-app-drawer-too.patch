@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 21:27:39 +0100
+Subject: [PATCH] Launcher3: Apply the icon shape in the app drawer too
+
+supportsCustomShapes() required FLAG_THEMED. That flag only says a view
+may use themed (monochrome) icons, and the app drawer leaves it off
+unless "themed icons in app drawer" is enabled, so drawer icons kept
+the system shape whatever shape was picked. Don't tie custom shapes to
+theming.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ic94ffa91415f42fb0f4a248be1a9be6c952eb565
+---
+ .../launcher3/model/data/ItemInfoWithIcon.java        | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/src/com/android/launcher3/model/data/ItemInfoWithIcon.java b/src/com/android/launcher3/model/data/ItemInfoWithIcon.java
+index c9d0460c2a..3ed10e9c53 100644
+--- a/src/com/android/launcher3/model/data/ItemInfoWithIcon.java
++++ b/src/com/android/launcher3/model/data/ItemInfoWithIcon.java
+@@ -376,11 +376,16 @@ public abstract class ItemInfoWithIcon extends ItemInfo {
+ 
+     /**
+      * Returns true if the current BitmapInfo can support cropping to custom icon shapes.
++     *
++     * <p>Not tied to {@code FLAG_THEMED}: that flag only says whether this view may use themed
++     * (monochrome) icons. The app drawer leaves it off unless "themed icons in app drawer" is on,
++     * so requiring it kept drawer icons in the system shape instead of the chosen icon shape.
++     *
++     * @param creationFlags the drawable creation flags (unused, kept for overriding classes)
++     * @return true when icon shapes are enabled and the icon is full bleed
+      */
+     public boolean supportsCustomShapes(@DrawableCreationFlags int creationFlags) {
+-        return Flags.enableLauncherIconShapes()
+-                && (creationFlags & FLAG_THEMED) != 0
+-                && bitmap.isFullBleed();
++        return Flags.enableLauncherIconShapes() && bitmap.isFullBleed();
+     }
+ 
+     /**
+-- 
+2.55.0
+

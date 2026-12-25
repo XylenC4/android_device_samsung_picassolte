@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: html6405 <peter.schelchshorn@mhs-solutions.at>
+Date: Fri, 30 Oct 2026 09:26:05 +0100
+Subject: [PATCH 17/24] Revert "Remove support for Linux before 3.11 (without
+ O_TMPFILE)."
+
+This reverts commit aa1d18a59bdbcc36a4a133ae9faea4997612b232.
+
+Keep the current world-readable policy and proto publication order while
+restoring the named-file fallback and cleanup for kernels without O_TMPFILE.
+
+Validated on GT-N8000 kernel 3.4: controlled main-thread and worker-thread
+crashes produce readable text and valid protobuf tombstones; tombstoned
+keeps its PID and leaves no temporary files after completion.
+
+Change-Id: Ieeca186958e77da6d7b89ff22ec4e4d61f141d8a
+---
+ debuggerd/tombstoned/tombstoned.cpp | 25 ++++++++++++++++++++++++-
+ 1 file changed, 24 insertions(+), 1 deletion(-)
+
+diff --git a/debuggerd/tombstoned/tombstoned.cpp b/debuggerd/tombstoned/tombstoned.cpp
+index 1c7cfef51..31f926cb7 100644
+--- a/debuggerd/tombstoned/tombstoned.cpp
++++ b/debuggerd/tombstoned/tombstoned.cpp
+@@ -56,6 +56,7 @@ static InterceptManager* intercept_manager;
+ 
+ struct CrashArtifact {
+   unique_fd fd;
++  std::optional<std::string> temporary_path;
+ 
+   static CrashArtifact devnull() {
+     CrashArtifact result;
+@@ -141,7 +142,15 @@ class CrashQueue {
+ 
+     result.fd.reset(openat(dir_fd_, ".", O_WRONLY | O_APPEND | O_TMPFILE | O_CLOEXEC, 0660));
+     if (result.fd == -1) {
+-      PLOG(FATAL) << "failed to create temporary tombstone in " << dir_path_;
++      // We might not have O_TMPFILE. Try creating with an arbitrary filename instead.
++      static size_t counter = 0;
++      std::string tmp_filename = StringPrintf(".temporary%zu", counter++);
++      result.fd.reset(openat(dir_fd_, tmp_filename.c_str(),
++                             O_WRONLY | O_APPEND | O_CREAT | O_TRUNC | O_CLOEXEC, 0660));
++      if (result.fd == -1) {
++        PLOG(FATAL) << "failed to create temporary tombstone in " << dir_path_;
++      }
++      result.temporary_path = std::move(tmp_filename);
+     }
+ 
+     if (world_readable_) {
+@@ -465,6 +474,20 @@ static void crash_completed(borrowed_fd sockfd, std::unique_ptr<Crash> crash) {
+       LOG(ERROR) << "Tombstone written to: " << paths.text;
+     }
+   }
++
++  // If we don't have O_TMPFILE, we need to clean up after ourselves.
++  if (crash->output.text.temporary_path) {
++    rc = unlinkat(queue->dir_fd().get(), crash->output.text.temporary_path->c_str(), 0);
++    if (rc != 0) {
++      PLOG(ERROR) << "failed to unlink temporary tombstone at " << paths.text;
++    }
++  }
++  if (crash->output.proto && crash->output.proto->temporary_path) {
++    rc = unlinkat(queue->dir_fd().get(), crash->output.proto->temporary_path->c_str(), 0);
++    if (rc != 0) {
++      PLOG(ERROR) << "failed to unlink temporary proto tombstone";
++    }
++  }
+ }
+ 
+ static void crash_completed_cb(evutil_socket_t sockfd, short ev, void* arg) {
+-- 
+2.55.0
+

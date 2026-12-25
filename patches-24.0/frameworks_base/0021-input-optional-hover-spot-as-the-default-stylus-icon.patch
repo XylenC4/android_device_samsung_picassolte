@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 01:51:43 +0100
+Subject: [PATCH 21/77] input: optional hover spot as the default stylus icon
+
+getDefaultStylusIconId() returns TYPE_NULL, so a hovering pen shows
+nothing outside apps that set an icon. Return TYPE_SPOT_HOVER when
+ro.input.stylus_hover_spot=true (read once).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I2a2bf59365e0ffc5129e351e8fd638203422e9b2
+---
+ ...m_android_server_input_InputManagerService.cpp | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/services/core/jni/com_android_server_input_InputManagerService.cpp b/services/core/jni/com_android_server_input_InputManagerService.cpp
+index 79fccc78f..a9d2a79ae 100644
+--- a/services/core/jni/com_android_server_input_InputManagerService.cpp
++++ b/services/core/jni/com_android_server_input_InputManagerService.cpp
+@@ -28,6 +28,7 @@
+ 
+ #include <android-base/logging.h>
+ #include <android-base/parseint.h>
++#include <android-base/properties.h>
+ #include <android-base/stringprintf.h>
+ #include <android/os/IInputConstants.h>
+ #include <android/sysprop/InputProperties.sysprop.h>
+@@ -2300,9 +2301,19 @@ PointerIconStyle NativeInputManager::getDefaultPointerIconId() {
+     return PointerIconStyle::TYPE_ARROW;
+ }
+ 
++/**
++ * @brief Picks the icon shown for a hovering stylus when the app does not request one.
++ *
++ * AOSP shows nothing (TYPE_NULL). Devices whose pen has no visible tip feedback
++ * (e.g. the Note 3 S Pen) can set ro.input.stylus_hover_spot=true to show the
++ * small hover spot instead. The property is read once and cached.
++ *
++ * @return TYPE_SPOT_HOVER when ro.input.stylus_hover_spot is true, otherwise TYPE_NULL.
++ */
+ PointerIconStyle NativeInputManager::getDefaultStylusIconId() {
+-    // Use the empty icon as the default pointer icon for a hovering stylus.
+-    return PointerIconStyle::TYPE_NULL;
++    static const bool sShowHoverSpot =
++            android::base::GetBoolProperty("ro.input.stylus_hover_spot", false);
++    return sShowHoverSpot ? PointerIconStyle::TYPE_SPOT_HOVER : PointerIconStyle::TYPE_NULL;
+ }
+ 
+ PointerIconStyle NativeInputManager::getCustomPointerIconId() {
+-- 
+2.55.0
+

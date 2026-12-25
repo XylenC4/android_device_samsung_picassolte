@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: eirikr <151315375+Oichkatzelesfrettschen@users.noreply.github.com>
+Date: Mon, 28 Sep 2026 22:54:06 -0700
+Subject: [PATCH 13/77] camera2 legacy: NV21 for texture recording targets,
+ pairing-gap-wide unpaired draws
+
+The HAL1 recording stream bridge set YCbCr_420_888 on every target, and the
+Adreno EGL driver rejects that enum in eglCreateImageKHR ("Unsupported buffer
+format: 35"), so the first recording frame on the GL texture threw in
+updateTexImage and put the device in ERROR: Aperture at 60 FPS showed a black
+viewfinder on build 108. nativeStartRecordingStream now reads the consumer
+usage and sets YCrCb_420_SP for a texture-only consumer, keeping
+YCbCr_420_888 for encoders. With that alone (bind-mounted
+libandroid_runtime.so on build 108) Aperture records 415 frames at 50.6 fps,
+p50 16.7 ms, with one frame missing every 100-130 ms, while the encoder probe
+records 59.78 fps with 0 bridge drops in the same scene, so the renderer
+loses those frames: the request thread pairs a frame per completed request,
+several recording frames apart, and the 100 ms unpaired-draw window expired
+between pairs. The window is now 250 ms, the request thread clears the
+unpaired targets when its queue runs empty (cancelRepeating and flush), and
+the renderer logs paired, unpaired and dropped recording frames whenever the
+source changes or the context is released.
+
+Assisted-by: Claude Code (claude-opus-5-5)
+(cherry picked from commit 112171ceab944b0fd55e9c7da397712fbe804cdf)
+(cherry picked from commit 7cb894e05c638a02659131fc6cf98458c0a258f4)
+---
+ .../camera2/legacy/GLThreadManager.java       | 12 ++++++
+ .../camera2/legacy/RequestThreadManager.java  |  3 ++
+ .../legacy/SurfaceTextureRenderer.java        | 41 +++++++++++++++++--
+ ...ware_camera2_legacy_LegacyCameraDevice.cpp | 19 +++++++--
+ 4 files changed, 68 insertions(+), 7 deletions(-)
+
+diff --git a/core/java/android/hardware/camera2/legacy/GLThreadManager.java b/core/java/android/hardware/camera2/legacy/GLThreadManager.java
+index 4210d6d3c..c31e23b95 100644
+--- a/core/java/android/hardware/camera2/legacy/GLThreadManager.java
++++ b/core/java/android/hardware/camera2/legacy/GLThreadManager.java
+@@ -45,6 +45,7 @@ public class GLThreadManager {
+     private static final int MSG_ALLOW_FRAMES = 5;
+     private static final int MSG_NEW_RECORD_FRAME = 6;
+     private static final int MSG_SET_RECORD_SOURCE = 7;
++    private static final int MSG_CLEAR_UNPAIRED_TARGETS = 8;
+ 
+     private CaptureCollector mCaptureCollector;
+ 
+@@ -112,6 +113,9 @@ public class GLThreadManager {
+                     case MSG_SET_RECORD_SOURCE:
+                         mTextureRenderer.setRecordSource(msg.arg1 != 0);
+                         break;
++                    case MSG_CLEAR_UNPAIRED_TARGETS:
++                        mTextureRenderer.clearUnpairedTargets();
++                        break;
+                     case MSG_CLEANUP:
+                         mTextureRenderer.cleanupEGLContext();
+                         mCleanup = true;
+@@ -231,6 +235,14 @@ public class GLThreadManager {
+                 /*arg2*/0));
+     }
+ 
++    /**
++     * End unpaired recording-frame draws until the next frame pairs with a request, in order
++     * with queued frames.
++     */
++    public void clearUnpairedTargets() {
++        mGLHandlerThread.getHandler().sendEmptyMessage(MSG_CLEAR_UNPAIRED_TARGETS);
++    }
++
+     /**
+      * Get the recording stream input texture of the current configuration.
+      *
+diff --git a/core/java/android/hardware/camera2/legacy/RequestThreadManager.java b/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
+index dd07df376..b75229f6d 100644
+--- a/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
++++ b/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
+@@ -994,6 +994,9 @@ public class RequestThreadManager {
+ 
+                             // If we still have no queued requests, go idle.
+                             if (nextBurst == null) {
++                                if (mGLThreadManager != null) {
++                                    mGLThreadManager.clearUnpairedTargets();
++                                }
+                                 mDeviceState.setIdle();
+                                 break;
+                             }
+diff --git a/core/java/android/hardware/camera2/legacy/SurfaceTextureRenderer.java b/core/java/android/hardware/camera2/legacy/SurfaceTextureRenderer.java
+index 951bcaf75..adb537bdd 100644
+--- a/core/java/android/hardware/camera2/legacy/SurfaceTextureRenderer.java
++++ b/core/java/android/hardware/camera2/legacy/SurfaceTextureRenderer.java
+@@ -96,11 +96,17 @@ public class SurfaceTextureRenderer {
+      */
+     private static final long RECORD_STALL_NS = 250000000L; // 250 ms
+     /*
+-     * An unpaired recording frame draws only within this interval after the last paired one,
+-     * which spans the gap between requests of a repeating burst and ends the draws once the
+-     * client stops submitting requests.
++     * An unpaired recording frame draws only within this interval after the last paired one.
++     * The request thread pairs a frame per request it completes, which can be several
++     * recording frames apart, so the interval spans that gap; the request thread clears the
++     * targets through clearUnpairedTargets when its queue runs empty, so the interval only
++     * bounds the draws while in-flight requests of a cancelled burst drain.
+      */
+-    private static final long UNPAIRED_DRAW_WINDOW_NS = 100000000L; // 100 ms
++    private static final long UNPAIRED_DRAW_WINDOW_NS = 250000000L; // 250 ms
++    // Recording-source frames since the source was last selected, logged when it changes.
++    private int mPairedRecordFrames = 0;
++    private int mUnpairedRecordFrames = 0;
++    private int mDroppedRecordFrames = 0;
+ 
+     private static final int FLOAT_SIZE_BYTES = 4;
+     private static final int TRIANGLE_VERTICES_DATA_STRIDE_BYTES = 5 * FLOAT_SIZE_BYTES;
+@@ -441,10 +447,31 @@ public class SurfaceTextureRenderer {
+             mRecordSurfaceTexture.release();
+         }
+         mRecordSurfaceTexture = null;
++        logRecordFrameCounts();
+         mRecordSource = false;
+         mLastTargetSurfaceIds = new ArrayList<>();
+     }
+ 
++    /**
++     * Stop drawing unpaired recording frames until the next paired one; the request thread
++     * calls this when no request remains queued or in flight.
++     */
++    public void clearUnpairedTargets() {
++        mLastTargetSurfaceIds = new ArrayList<>();
++    }
++
++    private void logRecordFrameCounts() {
++        if (mPairedRecordFrames + mUnpairedRecordFrames + mDroppedRecordFrames == 0) {
++            return;
++        }
++        Log.i(TAG, "Recording source: " + mPairedRecordFrames + " paired, "
++                + mUnpairedRecordFrames + " unpaired, " + mDroppedRecordFrames
++                + " dropped with no request to draw for");
++        mPairedRecordFrames = 0;
++        mUnpairedRecordFrames = 0;
++        mDroppedRecordFrames = 0;
++    }
++
+     private void configureEGLContext() {
+         mEGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+         if (mEGLDisplay == EGL14.EGL_NO_DISPLAY) {
+@@ -657,6 +684,7 @@ public class SurfaceTextureRenderer {
+      * {@code record} is true, the preview texture otherwise.
+      */
+     public void setRecordSource(boolean record) {
++        logRecordFrameCounts();
+         mRecordSource = record;
+         mLastTargetSurfaceIds = new ArrayList<>();
+         mLastPairedTimestamp = 0;
+@@ -783,8 +811,12 @@ public class SurfaceTextureRenderer {
+                     && timestamp - mLastPairedTimestamp < UNPAIRED_DRAW_WINDOW_NS) {
+                 drawTargets(st, textureId, mLastTargetSurfaceIds, timestamp, /*request*/null,
+                         /*includeConversions*/false);
++                mUnpairedRecordFrames++;
+                 return;
+             }
++            if (recordFrame) {
++                mDroppedRecordFrames++;
++            }
+             if (DEBUG) {
+                 Log.d(TAG, "Dropping preview frame.");
+             }
+@@ -808,6 +840,7 @@ public class SurfaceTextureRenderer {
+         if (recordFrame) {
+             mLastTargetSurfaceIds = targetSurfaceIds;
+             mLastPairedTimestamp = timestamp;
++            mPairedRecordFrames++;
+         }
+         targetCollector.previewProduced();
+ 
+diff --git a/core/jni/android_hardware_camera2_legacy_LegacyCameraDevice.cpp b/core/jni/android_hardware_camera2_legacy_LegacyCameraDevice.cpp
+index 943e67186..e67d8e3c6 100644
+--- a/core/jni/android_hardware_camera2_legacy_LegacyCameraDevice.cpp
++++ b/core/jni/android_hardware_camera2_legacy_LegacyCameraDevice.cpp
+@@ -813,11 +813,23 @@ static jint LegacyCameraDevice_nativeStartRecordingStream(JNIEnv* env, jobject t
+     if (err == NO_ERROR) {
+         err = native_window_set_buffers_dimensions(s.get(), width, height);
+     }
++    // A GL texture consumer imports the buffer through eglCreateImageKHR, and
++    // the Adreno EGL driver accepts YCrCb_420_SP there but rejects the
++    // flexible YCbCr_420_888 enum; an encoder takes YCbCr_420_888, which
++    // gralloc resolves to its encodeable layout. copyFrame_l writes either
++    // through lockYCbCr.
++    int consumerUsage = 0;
+     if (err == NO_ERROR) {
+-        err = native_window_set_buffers_format(s.get(), HAL_PIXEL_FORMAT_YCbCr_420_888);
++        err = s->query(NATIVE_WINDOW_CONSUMER_USAGE_BITS, &consumerUsage);
++    }
++    if (err == NO_ERROR) {
++        bool textureOnly = (consumerUsage & GRALLOC_USAGE_HW_TEXTURE) != 0
++                && (consumerUsage & GRALLOC_USAGE_HW_VIDEO_ENCODER) == 0;
++        err = native_window_set_buffers_format(s.get(), textureOnly
++                ? HAL_PIXEL_FORMAT_YCrCb_420_SP : HAL_PIXEL_FORMAT_YCbCr_420_888);
+     }
+     if (err != NO_ERROR) {
+-        ALOGE("%s: unable to configure encoder surface: %s (%d)", __FUNCTION__,
++        ALOGE("%s: unable to configure the recording surface: %s (%d)", __FUNCTION__,
+                 strerror(-err), err);
+         native_window_api_disconnect(s.get(), NATIVE_WINDOW_API_CAMERA);
+         OVERRIDE_SURFACE_ERROR(err);
+@@ -845,7 +857,8 @@ static jint LegacyCameraDevice_nativeStartRecordingStream(JNIEnv* env, jobject t
+         native_window_api_disconnect(s.get(), NATIVE_WINDOW_API_CAMERA);
+         return err;
+     }
+-    ALOGI("%s: %dx%d recording stream feeds the encoder surface", __FUNCTION__, width, height);
++    ALOGI("%s: %dx%d recording stream feeds a surface with consumer usage 0x%x", __FUNCTION__,
++            width, height, consumerUsage);
+     return NO_ERROR;
+ }
+ 
+-- 
+2.55.0
+

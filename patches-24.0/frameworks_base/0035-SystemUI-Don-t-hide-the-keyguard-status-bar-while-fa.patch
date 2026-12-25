@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 19:48:11 +0100
+Subject: [PATCH 35/77] SystemUI: Don't hide the keyguard status bar while face
+ scanning
+
+With face unlock bypass, the keyguard status bar stayed hidden during
+the whole first face attempt after waking. That suits a sub-second
+hardware face unlock, but a software one scans for up to ~10 s, about as
+long as the lock screen stays on, so the status bar was almost never
+shown (and never before the first unlock after boot). Only keep it hidden
+once face auth succeeded, for the unlock transition.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Iaac8bd71a09c69f30d6246c1b77b67a9170bac6a
+---
+ .../statusbar/phone/KeyguardStatusBarViewController.java  | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/KeyguardStatusBarViewController.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/KeyguardStatusBarViewController.java
+index bbe51fca6..e6b9114f6 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/KeyguardStatusBarViewController.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/KeyguardStatusBarViewController.java
+@@ -688,9 +688,11 @@ public class KeyguardStatusBarViewController extends ViewController<KeyguardStat
+             newAlpha = 0.0f;
+         }
+ 
+-        boolean hideForBypass =
+-                mFirstBypassAttempt && mKeyguardUpdateMonitor.shouldListenForFace()
+-                        || mDelayShowingKeyguardStatusBar;
++        // Don't hide the status bar while the first bypass face attempt is only listening: with
++        // a slow (software) face unlock the scan lasts up to ~10 s, about as long as the lock
++        // screen stays on, so the status bar was almost never shown. Still hide it once face
++        // auth succeeded, for a clean unlock transition.
++        boolean hideForBypass = mDelayShowingKeyguardStatusBar;
+         int newVisibility =
+                 newAlpha != 0f
+                         && !mDozing
+-- 
+2.55.0
+

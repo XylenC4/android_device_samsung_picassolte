@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 04:27:50 +0100
+Subject: [PATCH 1/2] backuptool: Find the product build.prop when recovery has
+ no /product
+
+check_prereq() only looked in $S/product when /product is a symlink. On
+devices whose product lives inside system, recoveries without a /product
+mount point have neither a directory nor a symlink there, so the
+ro.lineage.version check read a missing /product/etc/build.prop, failed
+("Incompatible ROM version"), and no addon.d script ever ran: GApps were
+wiped by every dirty flash. Also fall back to $S/product when
+/product/etc/build.prop is not readable, and fix the $$P typo in the
+empty-partition check.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I6b8b86265d14d5f1ec0c4e69cc07f013c99c9048
+---
+ prebuilt/common/bin/backuptool.sh | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+ mode change 100755 => 100644 prebuilt/common/bin/backuptool.sh
+
+diff --git a/prebuilt/common/bin/backuptool.sh b/prebuilt/common/bin/backuptool.sh
+old mode 100755
+new mode 100644
+index 1d6e5edf..b672ec28
+--- a/prebuilt/common/bin/backuptool.sh
++++ b/prebuilt/common/bin/backuptool.sh
+@@ -45,8 +45,11 @@ restore_addon_d() {
+ check_prereq() {
+ 
+ P=/product
+-if [ -L $P ]; then
+-   # If symlink, assume no product partition exists, so access via $S(ystem)
++if [ -L $P ] || [ ! -r $P/etc/build.prop ]; then
++   # If symlink, assume no product partition exists, so access via $S(ystem).
++   # Same when /product has no build.prop: recoveries without a /product
++   # mount point (no symlink either) leave it missing on devices whose
++   # product lives in system, which made every addon.d backup bail out.
+    P=$S/product
+ fi
+ 
+-- 
+2.55.0
+

@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 17:03:32 +0100
+Subject: [PATCH 34/77] ColorDisplayService: Let devices tint Night Light in
+ hardware
+
+On display hardware that can't apply color matrices (HWC 1.x), the Night
+Light matrix forces GPU composition of every frame: the GPU and
+surfaceflinger stay busy, the phone heats up and the battery drains.
+
+With ro.livedisplay.night_light_hw set, keep the Night Light matrix as
+identity; LiveDisplay follows Night Light and applies the same tint
+through the color calibration HAL (in hardware). Activation, schedule
+and intensity work as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ida0d3784894e9caed1f826e39543891a0d015349
+---
+ .../display/color/ColorDisplayService.java      | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/services/core/java/com/android/server/display/color/ColorDisplayService.java b/services/core/java/com/android/server/display/color/ColorDisplayService.java
+index ce2fae2ff..228732d23 100644
+--- a/services/core/java/com/android/server/display/color/ColorDisplayService.java
++++ b/services/core/java/com/android/server/display/color/ColorDisplayService.java
+@@ -1575,6 +1575,14 @@ public final class ColorDisplayService extends SystemService {
+         }
+     }
+ 
++    /**
++     * Whether Night Light is tinted in hardware by LiveDisplay rather than with a SurfaceFlinger
++     * color matrix (for display hardware that can't apply color matrices, e.g. HWC 1.x, where a
++     * matrix forces GPU composition of every frame).
++     */
++    private static final boolean NIGHT_LIGHT_IN_HARDWARE =
++            SystemProperties.getBoolean("ro.livedisplay.night_light_hw", false);
++
+     private final class NightDisplayTintController extends TintController {
+ 
+         private final float[] mMatrix = new float[16];
+@@ -1617,9 +1625,16 @@ public final class ColorDisplayService extends SystemService {
+             mMatrix[10] = blue;
+         }
+ 
++        /**
++         * The Night Light color matrix sent to SurfaceFlinger.
++         *
++         * @return identity when off, or when the device tints in hardware instead (LiveDisplay
++         *         follows Night Light and applies the same tint through its color calibration
++         *         HAL; ro.livedisplay.night_light_hw); otherwise the tint matrix
++         */
+         @Override
+         public float[] getMatrix() {
+-            return isActivated() ? mMatrix : MATRIX_IDENTITY;
++            return isActivated() && !NIGHT_LIGHT_IN_HARDWARE ? mMatrix : MATRIX_IDENTITY;
+         }
+ 
+         @Override
+-- 
+2.55.0
+

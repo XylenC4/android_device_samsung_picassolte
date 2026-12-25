@@ -1,0 +1,183 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: eirikr <151315375+Oichkatzelesfrettschen@users.noreply.github.com>
+Date: Mon, 28 Sep 2026 21:35:56 -0700
+Subject: [PATCH 12/77] camera2 legacy: fall back to preview when the recording
+ source stalls
+
+A preview frame arriving 250 ms after the last recording frame returns the
+GL draw source to preview, so requests keep completing when the HAL
+delivers no recording frames. A start or stop failure of any kind leaves
+the GL outputs on preview and latches until the next configuration instead
+of failing the device, cleanup releases the recording texture surface and
+still quits the GL thread, and unpaired recording draws skip glReadPixels
+conversion outputs so their CPU readback stays at the request rate. javac
+-Xlint:all over the three files reports only the base deprecation warnings.
+
+Assisted-by: Claude Code (claude-opus-5-5)
+(cherry picked from commit b7d520db7a8a872243f3cfe3fd8e2e204070606b)
+(cherry picked from commit fc39c03a5c56d4442a5d38e2aa2f972489293e27)
+---
+ .../camera2/legacy/RequestThreadManager.java  | 25 +++++++++++----
+ .../legacy/SurfaceTextureRenderer.java        | 31 ++++++++++++++++---
+ 2 files changed, 45 insertions(+), 11 deletions(-)
+
+diff --git a/core/java/android/hardware/camera2/legacy/RequestThreadManager.java b/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
+index 1748ac9ad..dd07df376 100644
+--- a/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
++++ b/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
+@@ -143,6 +143,8 @@ public class RequestThreadManager {
+     private Surface mRecordTextureSurface;
+     private Size mGlRecordSize;
+     private boolean mGlRecordStreamRunning = false;
++    // Set when a start fails, until the next configureOutputs.
++    private boolean mGlRecordStreamFailed = false;
+ 
+     /**
+      * Container object for Configure messages.
+@@ -433,7 +435,7 @@ public class RequestThreadManager {
+      * video-mode 2.
+      */
+     private void updateGlRecordStream(RequestHolder holder, boolean repeating) {
+-        if (mRecordOutput != null || mRecordTextureSurface == null) {
++        if (mRecordOutput != null || mRecordTextureSurface == null || mGlRecordStreamFailed) {
+             return;
+         }
+         boolean active = LegacyRequestMapper.isHtcVideo60Active(mParams);
+@@ -444,8 +446,10 @@ public class RequestThreadManager {
+                 mGlRecordStreamRunning = true;
+                 mGLThreadManager.setRecordSource(true);
+                 Log.i(TAG, "Recording stream feeds the GL outputs at " + mGlRecordSize);
+-            } catch (LegacyExceptionUtils.BufferQueueAbandonedException e) {
+-                Log.w(TAG, "Recording texture abandoned, GL outputs stay on preview", e);
++            } catch (LegacyExceptionUtils.BufferQueueAbandonedException | RuntimeException e) {
++                // The GL outputs stay on the preview stream at its rate.
++                Log.w(TAG, "Recording stream unavailable for the GL outputs", e);
++                mGlRecordStreamFailed = true;
+             }
+         } else if (!active && mGlRecordStreamRunning && repeating) {
+             stopGlRecordStream();
+@@ -462,8 +466,8 @@ public class RequestThreadManager {
+         }
+         try {
+             LegacyCameraDevice.stopRecordingStream(mCamera, mRecordTextureSurface);
+-        } catch (LegacyExceptionUtils.BufferQueueAbandonedException e) {
+-            Log.w(TAG, "Recording texture abandoned while stopping the recording stream", e);
++        } catch (LegacyExceptionUtils.BufferQueueAbandonedException | RuntimeException e) {
++            Log.w(TAG, "Recording stream stop failed for the GL outputs", e);
+         }
+     }
+ 
+@@ -561,6 +565,7 @@ public class RequestThreadManager {
+         mRecordTextureSurface = null;
+         mRecordTexture = null;
+         mGlRecordSize = null;
++        mGlRecordStreamFailed = false;
+ 
+         List<Size> previewOutputSizes = new ArrayList<>();
+         List<Size> callbackOutputSizes = new ArrayList<>();
+@@ -1228,7 +1233,15 @@ public class RequestThreadManager {
+                                 CameraDeviceImpl.CameraDeviceCallbacks.ERROR_CAMERA_DEVICE);
+                     }
+                     if (mCamera != null) {
+-                        stopRecordStream();
++                        try {
++                            stopRecordStream();
++                        } catch (RuntimeException e) {
++                            Log.e(TAG, "Recording stream stop failed during cleanup", e);
++                        }
++                    }
++                    if (mRecordTextureSurface != null) {
++                        mRecordTextureSurface.release();
++                        mRecordTextureSurface = null;
+                     }
+                     if (mGLThreadManager != null) {
+                         mGLThreadManager.quit();
+diff --git a/core/java/android/hardware/camera2/legacy/SurfaceTextureRenderer.java b/core/java/android/hardware/camera2/legacy/SurfaceTextureRenderer.java
+index 125409782..951bcaf75 100644
+--- a/core/java/android/hardware/camera2/legacy/SurfaceTextureRenderer.java
++++ b/core/java/android/hardware/camera2/legacy/SurfaceTextureRenderer.java
+@@ -88,6 +88,13 @@ public class SurfaceTextureRenderer {
+     private boolean mRecordSource = false;
+     private List<Long> mLastTargetSurfaceIds = new ArrayList<>();
+     private long mLastPairedTimestamp = 0;
++    private long mLastRecordArrivalNs = 0;
++    /*
++     * A preview frame that arrives this long after the last recording frame, or after the
++     * switch to the recording source, returns the draw source to preview, so outputs and
++     * requests keep flowing when the HAL delivers no recording frames.
++     */
++    private static final long RECORD_STALL_NS = 250000000L; // 250 ms
+     /*
+      * An unpaired recording frame draws only within this interval after the last paired one,
+      * which spans the gap between requests of a repeating burst and ends the draws once the
+@@ -653,6 +660,7 @@ public class SurfaceTextureRenderer {
+         mRecordSource = record;
+         mLastTargetSurfaceIds = new ArrayList<>();
+         mLastPairedTimestamp = 0;
++        mLastRecordArrivalNs = System.nanoTime();
+     }
+ 
+     /**
+@@ -752,6 +760,14 @@ public class SurfaceTextureRenderer {
+             return;
+         }
+         st.updateTexImage();
++        if (recordFrame) {
++            mLastRecordArrivalNs = System.nanoTime();
++        } else if (mRecordSource
++                && System.nanoTime() - mLastRecordArrivalNs > RECORD_STALL_NS) {
++            Log.w(TAG, "No recording frame for " + RECORD_STALL_NS / 1000000
++                    + " ms, drawing from preview");
++            setRecordSource(false);
++        }
+         if (recordFrame != mRecordSource) {
+             return;
+         }
+@@ -765,7 +781,8 @@ public class SurfaceTextureRenderer {
+         if (captureHolder == null) {
+             if (recordFrame && !mLastTargetSurfaceIds.isEmpty()
+                     && timestamp - mLastPairedTimestamp < UNPAIRED_DRAW_WINDOW_NS) {
+-                drawTargets(st, textureId, mLastTargetSurfaceIds, timestamp, /*request*/null);
++                drawTargets(st, textureId, mLastTargetSurfaceIds, timestamp, /*request*/null,
++                        /*includeConversions*/false);
+                 return;
+             }
+             if (DEBUG) {
+@@ -786,7 +803,8 @@ public class SurfaceTextureRenderer {
+             request.setOutputAbandoned();
+         }
+ 
+-        drawTargets(st, textureId, targetSurfaceIds, captureHolder.second, request);
++        drawTargets(st, textureId, targetSurfaceIds, captureHolder.second, request,
++                /*includeConversions*/true);
+         if (recordFrame) {
+             mLastTargetSurfaceIds = targetSurfaceIds;
+             mLastPairedTimestamp = timestamp;
+@@ -798,10 +816,12 @@ public class SurfaceTextureRenderer {
+     /**
+      * Draw the current buffer of {@code st} into each configured output in
+      * {@code targetSurfaceIds}, stamped with {@code timestamp}. An abandoned output marks
+-     * {@code request} when there is one.
++     * {@code request} when there is one. Outputs that need a {@code glReadPixels} conversion
++     * are drawn only when {@code includeConversions} is set, which keeps their CPU readback
++     * at the request rate.
+      */
+     private void drawTargets(SurfaceTexture st, int textureId, List<Long> targetSurfaceIds,
+-            long timestamp, RequestHolder request) {
++            long timestamp, RequestHolder request, boolean includeConversions) {
+         for (EGLSurfaceHolder holder : mSurfaces) {
+             if (LegacyCameraDevice.containsSurfaceId(holder.surface, targetSurfaceIds)) {
+                 try{
+@@ -823,7 +843,8 @@ public class SurfaceTextureRenderer {
+             }
+         }
+         for (EGLSurfaceHolder holder : mConversionSurfaces) {
+-            if (LegacyCameraDevice.containsSurfaceId(holder.surface, targetSurfaceIds)) {
++            if (includeConversions
++                    && LegacyCameraDevice.containsSurfaceId(holder.surface, targetSurfaceIds)) {
+                 // glReadPixels reads from the bottom of the buffer, so add an extra vertical flip
+                 try {
+                     makeCurrent(holder.eglSurface);
+-- 
+2.55.0
+

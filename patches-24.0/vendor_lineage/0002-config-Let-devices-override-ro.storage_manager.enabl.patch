@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 06:09:19 +0100
+Subject: [PATCH 2/2] config: Let devices override ro.storage_manager.enabled
+
+Make the storage manager default optional (?=) so a device can turn it off
+without a duplicate property definition.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ic6577d4f4763e986d6d6b5678da41aa7b4d6b836
+(cherry picked from commit d8c8ba268d317a7c182a54d490a875b4a08b9f1d)
+---
+ config/common.mk | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/config/common.mk b/config/common.mk
+index c3a9eedf..45992726 100644
+--- a/config/common.mk
++++ b/config/common.mk
+@@ -228,7 +228,7 @@ PRODUCT_PACKAGES += \
+ 
+ # Storage manager
+ PRODUCT_PRODUCT_PROPERTIES += \
+-    ro.storage_manager.enabled=true
++    ro.storage_manager.enabled?=true
+ 
+ # These packages are excluded from user builds
+ PRODUCT_PACKAGES_DEBUG += \
+-- 
+2.55.0
+

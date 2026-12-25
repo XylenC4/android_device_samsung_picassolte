@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: html6405 <peter.schelchshorn@mhs-solutions.at>
+Date: Fri, 30 Oct 2026 06:59:59 +0100
+Subject: [PATCH 18/35] input: skip optional key layouts when kernel configs
+ are unavailable
+
+Return false after logging a warning so a partially loaded config map cannot select a conditional key layout.
+
+Change-Id: I9b1a3bfbc8a87084ba64b0a47145d346be79703d
+---
+ libs/input/KeyLayoutMap.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/libs/input/KeyLayoutMap.cpp b/libs/input/KeyLayoutMap.cpp
+index 0f1cda15a0..90788a4f0f 100644
+--- a/libs/input/KeyLayoutMap.cpp
++++ b/libs/input/KeyLayoutMap.cpp
+@@ -103,7 +103,10 @@ bool kernelConfigsArePresent(const std::set<std::string>& configs) {
+ 
+     std::map<std::string, std::string> kernelConfigs;
+     const status_t result = android::kernelconfigs::LoadKernelConfigs(&kernelConfigs);
+-    //LOG_ALWAYS_FATAL_IF(result != OK, "Kernel configs could not be fetched");
++    if (result != OK) {
++        ALOGW("Kernel configs could not be fetched; skipping optional key layout");
++        return false;
++    }
+ 
+     for (const std::string& requiredConfig : configs) {
+         const auto configIt = kernelConfigs.find(requiredConfig);
+-- 
+2.55.0
+

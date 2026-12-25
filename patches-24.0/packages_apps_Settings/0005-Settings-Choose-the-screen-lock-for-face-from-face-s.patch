@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 21:00:29 +0100
+Subject: [PATCH 5/7] Settings: Choose the screen lock for face from face
+ settings
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+FaceSettings opened ChooseLockGeneric with EXTRA_KEY_FOR_FINGERPRINT, so the
+lock options read "Pattern • Fingerprint" on a face-only device. Use
+EXTRA_KEY_FOR_FACE.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ie78a98e91778e85973a323c010b32fbc11ba922d
+---
+ src/com/android/settings/biometrics/face/FaceSettings.java | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/com/android/settings/biometrics/face/FaceSettings.java b/src/com/android/settings/biometrics/face/FaceSettings.java
+index 12f54f11a5d..2cc13b01b33 100644
+--- a/src/com/android/settings/biometrics/face/FaceSettings.java
++++ b/src/com/android/settings/biometrics/face/FaceSettings.java
+@@ -368,7 +368,7 @@ public class FaceSettings extends DashboardFragment {
+                         true);
+                 intent.putExtra(Intent.EXTRA_USER_ID, mUserId);
+                 intent.putExtra(ChooseLockSettingsHelper.EXTRA_KEY_REQUEST_GK_PW_HANDLE, true);
+-                intent.putExtra(ChooseLockSettingsHelper.EXTRA_KEY_FOR_FINGERPRINT, true);
++                intent.putExtra(ChooseLockSettingsHelper.EXTRA_KEY_FOR_FACE, true);
+                 startActivityForResult(intent, CHOOSE_LOCK_GENERIC_REQUEST);
+             }
+         } else {
+-- 
+2.55.0
+

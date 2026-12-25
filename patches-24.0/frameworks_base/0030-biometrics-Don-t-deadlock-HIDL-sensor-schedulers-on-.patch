@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 21:00:29 +0100
+Subject: [PATCH 30/77] biometrics: Don't deadlock HIDL sensor schedulers on a
+ user mismatch
+
+The scheduler only starts the head operation when it targets the current
+user, or switches users through its UserSwitchProvider. HIDL sensors have no
+provider, so an operation for another user (here a face revokeChallenge for
+USER_NULL from BiometricDeferredQueue) logged "Cannot start next operation"
+and every later face operation (keyguard authentication, removal) waited
+forever.
+
+Start the operation anyway when there is no provider, like the scheduler did
+before it became user-aware; HIDL operations set the HAL user themselves.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I23058c065478c3a5c4c0d6047629a2ad6d8a5c19
+---
+ .../server/biometrics/sensors/BiometricScheduler.java     | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/services/core/java/com/android/server/biometrics/sensors/BiometricScheduler.java b/services/core/java/com/android/server/biometrics/sensors/BiometricScheduler.java
+index 1d4e8b8c1..81761ecc1 100644
+--- a/services/core/java/com/android/server/biometrics/sensors/BiometricScheduler.java
++++ b/services/core/java/com/android/server/biometrics/sensors/BiometricScheduler.java
+@@ -346,7 +346,13 @@ public class BiometricScheduler<T, U> {
+                 mStopUserClient.start(finishedCallback);
+             }
+         } else {
+-            Slog.e(TAG, "Cannot start next operation.");
++            // No user switch provider (HIDL sensors): the scheduler can't switch users, and each
++            // HIDL operation is already preceded by an update-active-user client. Start the
++            // operation anyway, as before the scheduler became user-aware, instead of blocking
++            // the queue forever behind it (e.g. a client created for USER_NULL).
++            Slog.w(TAG, "No user switch provider, starting operation for user " + nextUserId
++                    + " while the current user is " + currentUserId);
++            startNextOperationIfIdle();
+         }
+     }
+ 
+-- 
+2.55.0
+

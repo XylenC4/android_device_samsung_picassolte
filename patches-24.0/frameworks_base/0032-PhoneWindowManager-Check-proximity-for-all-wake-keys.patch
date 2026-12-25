@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 02:41:45 +0100
+Subject: [PATCH 32/77] PhoneWindowManager: Check proximity for all wake keys
+ but power
+
+"Prevent accidental wake-up" only applied to KEYCODE_WAKEUP, so hardware
+wake keys like the home button woke the device in a pocket. Check the
+proximity sensor for every wake key except the power button.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I6b6366adbb9199c227c9ea42dbebe787d304290c
+---
+ .../java/com/android/server/policy/PhoneWindowManager.java   | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/services/core/java/com/android/server/policy/PhoneWindowManager.java b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+index 0ad7e7791..d6124efbe 100644
+--- a/services/core/java/com/android/server/policy/PhoneWindowManager.java
++++ b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+@@ -5669,8 +5669,9 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+         }
+ 
+         if (isWakeKey) {
+-            // Check proximity only on wake key
+-            wakeUpFromWakeKey(event, event.getKeyCode() == KeyEvent.KEYCODE_WAKEUP);
++            // Check proximity (pocket detection) for every wake key except the power button,
++            // which is pressed on purpose: e.g. the home key and double tap to wake (WAKEUP).
++            wakeUpFromWakeKey(event, event.getKeyCode() != KeyEvent.KEYCODE_POWER);
+         }
+ 
+         // If the key event is targeted to a specific display, then the user is interacting with
+-- 
+2.55.0
+

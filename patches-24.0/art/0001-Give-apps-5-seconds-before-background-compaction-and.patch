@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 02:29:20 +0100
+Subject: [PATCH 1/2] Give apps 5 seconds before background compaction and heap
+ shrinking
+
+When a process stops being visible, its heap was compacted at once. On
+slow devices that takes about a second of CPU time, right while the next
+app starts or the home screen animates. System UI counts as not visible
+every time the shade closes, so it did this after each use: 42 of its
+166 seconds of CPU time in 45 minutes of use.
+
+Wait 5 seconds, which is below the 10 seconds after which cached apps may
+be frozen. If the process becomes visible again meanwhile, the collection
+is skipped.
+
+Also keep the relaxed heap limit after fork for 5 instead of 2 seconds:
+large apps need 3 to 5 seconds to start here and collected garbage in the
+middle of it.
+
+Note 3: closing the shade 8 times, 3 s apart, now costs System UI 0.2 s
+of GC CPU time in total.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: Ib19429a31ce8a7633395730e118f8b677bda843c
+---
+ runtime/gc/heap.cc | 21 ++++++++++++++++-----
+ 1 file changed, 16 insertions(+), 5 deletions(-)
+
+diff --git a/runtime/gc/heap.cc b/runtime/gc/heap.cc
+index 817eb14f95..c631b04c8b 100644
+--- a/runtime/gc/heap.cc
++++ b/runtime/gc/heap.cc
+@@ -202,9 +202,15 @@ static const char* kRegionSpaceName = "main space (region space)";
+ // If true, we log all GCs in the both the foreground and background. Used for debugging.
+ static constexpr bool kLogAllGCs = false;
+ 
+-// Use Max heap for 2 seconds, this is smaller than the usual 5s window since we don't want to leave
+-// allocate with relaxed ergonomics for that long.
+-static constexpr size_t kPostForkMaxHeapDurationMS = 2000;
++// Use max heap for 5 seconds. Upstream uses 2, but on slow devices many apps need 3 to 5 seconds to
++// start, and shrinking the limit earlier makes them collect garbage in the middle of it.
++static constexpr size_t kPostForkMaxHeapDurationMS = 5000;
++
++// How long a process has to be out of sight (not jank perceptible) before its heap is compacted. The
++// compaction takes a second of CPU time on slow devices. Done at once, it runs while the next app
++// starts or the home screen or notification shade animates, and again every time the user switches
++// back and forth. It must stay below the time after which cached apps may get frozen (10 s).
++static constexpr uint64_t kBackgroundTransitionDelayMS = 5000;
+ 
+ #if defined(__LP64__) || !defined(ADDRESS_SANITIZER)
+ // 32 MB (0x2000000) is picked to ensure it is aligned to the largest supported PMD
+@@ -1171,8 +1177,13 @@ void Heap::UpdateProcessState(ProcessState old_process_state, ProcessState new_p
+       // If background_collector_type_ is kCollectorTypeHomogeneousSpaceCompact then we have
+       // special handling which does a homogenous space compaction once but then doesn't transition
+       // the collector. Similarly, we invoke a full compaction for kCollectorTypeCC but don't
+-      // transition the collector.
+-      RequestCollectorTransition(background_collector_type_, 0);
++      // transition the collector. If the process becomes jank perceptible again before the delay
++      // is over, DoPendingCollectorTransition() finds the foreground collector type and does
++      // nothing.
++      RequestCollectorTransition(background_collector_type_,
++                                 kStressCollectorTransition
++                                     ? 0
++                                     : MsToNs(kBackgroundTransitionDelayMS));
+     }
+   }
+ }
+-- 
+2.55.0
+

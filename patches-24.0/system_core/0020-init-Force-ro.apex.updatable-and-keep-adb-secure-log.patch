@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: XylenC4 <6434939+XylenC4@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 03:22:56 +0100
+Subject: [PATCH 20/24] init: Force ro.apex.updatable and keep adb/secure/logd
+ props
+
+Port of SpinStudios77 lineage-23.2 commits 'Let system override ro.apex.updatable', 'Let system override adb/secure props', 'Allow apex on > 5.0 kernels', 'Keep our own version of ro.logd.kernel', 'Keep capex when there are vendor apexes', 'When setting ro.apex.updatable, actually set the value' and 'Flattened apexes no longer exist' to lineage-24.0 (net effect squashed).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ibf115529382e4799b2f528dde42f21765669b2a9
+---
+ init/property_service.cpp | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/init/property_service.cpp b/init/property_service.cpp
+index 89adf3331..ab53f9e1e 100644
+--- a/init/property_service.cpp
++++ b/init/property_service.cpp
+@@ -803,12 +803,20 @@ static void LoadProperties(char* data, const char* filter, const char* filename,
+             std::string error;
+             if (CheckPermissions(key, *expanded_value, context, cr, &error) == PROP_SUCCESS) {
+                 auto it = properties->find(key);
++                if (strcmp("ro.apex.updatable", key) == 0) {
++                    *expanded_value = "true";
++                }
+                 if (it == properties->end()) {
+                     (*properties)[key] = std::move(*expanded_value);
+                 } else if (it->second != *expanded_value) {
+                     LOG(WARNING) << "Overriding previous property '" << key << "':'" << it->second
+                                  << "' with new value '" << *expanded_value << "'";
+-                    it->second = std::move(*expanded_value);
++                    if (strcmp("ro.apex.updatable", key) == 0 || strstr(key, "adb") ||
++                        strstr(key, "secure") || strstr(key, "ro.logd.kernel")) {
++                        LOG(WARNING) << "... Ignored";
++                    } else {
++                        it->second = std::move(*expanded_value);
++                    }
+                 }
+             } else {
+                 LOG(ERROR) << "Do not have permissions to set '" << key << "' to '"
+-- 
+2.55.0
+

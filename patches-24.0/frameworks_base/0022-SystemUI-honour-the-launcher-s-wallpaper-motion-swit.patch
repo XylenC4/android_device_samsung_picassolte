@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 04:39:07 +0100
+Subject: [PATCH 22/77] SystemUI: honour the launcher's wallpaper motion switch
+ for the shade zoom
+
+When Settings.Secure launcher_wallpaper_motion is 0, the notification
+shade no longer zooms the wallpaper out.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Iddd29709d9b2a3ba0bc24dbb026299e69549b45f
+---
+ .../systemui/util/WallpaperControllerTest.kt  |  3 ++-
+ .../systemui/util/WallpaperController.kt      | 20 ++++++++++++++++++-
+ 2 files changed, 21 insertions(+), 2 deletions(-)
+
+diff --git a/packages/SystemUI/multivalentTests/src/com/android/systemui/util/WallpaperControllerTest.kt b/packages/SystemUI/multivalentTests/src/com/android/systemui/util/WallpaperControllerTest.kt
+index 9f2f60342..9692969a5 100644
+--- a/packages/SystemUI/multivalentTests/src/com/android/systemui/util/WallpaperControllerTest.kt
++++ b/packages/SystemUI/multivalentTests/src/com/android/systemui/util/WallpaperControllerTest.kt
+@@ -16,6 +16,7 @@
+ 
+ package com.android.systemui.util
+ 
++import com.android.systemui.util.settings.FakeSettings
+ import android.app.WallpaperInfo
+ import android.app.WallpaperManager
+ import android.os.IBinder
+@@ -65,7 +66,7 @@ class WallpaperControllerTest : SysuiTestCase() {
+         `when`(root.windowToken).thenReturn(windowToken)
+         `when`(root.isAttachedToWindow).thenReturn(true)
+ 
+-        wallaperController = WallpaperController(wallpaperManager, wallpaperRepository)
++        wallaperController = WallpaperController(wallpaperManager, wallpaperRepository, FakeSettings())
+ 
+         wallaperController.rootView = root
+     }
+diff --git a/packages/SystemUI/src/com/android/systemui/util/WallpaperController.kt b/packages/SystemUI/src/com/android/systemui/util/WallpaperController.kt
+index 0744b5a0b..4926d0c3e 100644
+--- a/packages/SystemUI/src/com/android/systemui/util/WallpaperController.kt
++++ b/packages/SystemUI/src/com/android/systemui/util/WallpaperController.kt
+@@ -20,12 +20,16 @@ import android.app.WallpaperManager
+ import android.util.Log
+ import android.view.View
+ import com.android.systemui.dagger.SysUISingleton
++import com.android.systemui.util.settings.SecureSettings
+ import com.android.systemui.wallpapers.data.repository.WallpaperRepository
+ import javax.inject.Inject
+ import kotlin.math.max
+ 
+ private const val TAG = "WallpaperController"
+ 
++/** Settings.Secure key owned by the launcher's "Wallpaper motion" switch (1 = on, 0 = off). */
++private const val WALLPAPER_MOTION_SETTING = "launcher_wallpaper_motion"
++
+ /**
+  * Controller for wallpaper-related logic.
+  *
+@@ -37,6 +41,7 @@ class WallpaperController
+ constructor(
+     private val wallpaperManager: WallpaperManager,
+     private val wallpaperRepository: WallpaperRepository,
++    private val secureSettings: SecureSettings,
+ ) {
+ 
+     var rootView: View? = null
+@@ -51,11 +56,24 @@ constructor(
+     private val shouldUseDefaultUnfoldTransition: Boolean
+         get() = wallpaperRepository.wallpaperInfo.value?.shouldUseDefaultUnfoldTransition() ?: true
+ 
++    /**
++     * Zooms the wallpaper out while the notification shade opens.
++     *
++     * @param zoomOut zoom amount from 0 (none) to 1 (full); forced to 0 while the launcher's
++     *   "Wallpaper motion" switch is off.
++     */
+     fun setNotificationShadeZoom(zoomOut: Float) {
+-        notificationShadeZoomOut = zoomOut
++        notificationShadeZoomOut = if (isWallpaperMotionEnabled()) zoomOut else 0f
+         updateZoom()
+     }
+ 
++    /**
++     * @return false when the user turned off wallpaper motion in the launcher settings; true when
++     *   it is on or was never set.
++     */
++    private fun isWallpaperMotionEnabled(): Boolean =
++        secureSettings.getInt(WALLPAPER_MOTION_SETTING, 1) != 0
++
+     fun setUnfoldTransitionZoom(zoomOut: Float) {
+         if (shouldUseDefaultUnfoldTransition) {
+             unfoldTransitionZoomOut = zoomOut
+-- 
+2.55.0
+

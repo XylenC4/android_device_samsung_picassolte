@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 23:57:41 +0100
+Subject: [PATCH 25/77] permission: Grant allowlisted privileged permissions to
+ updated system apps
+
+An updated system app only got a privileged permission if its factory
+version had requested it. GApps packages for Android 16 can still ship
+a GmsCore built for Android 15 (BiTGApps: 24.28.35); once Play updates
+it, the new version requests Android 16 privileged permissions such as
+MANAGE_ADVANCED_PROTECTION_MODE that the factory APK never asked for,
+so they were denied even though the device's privapp allowlist grants
+them to com.google.android.gms. Settings > Security & privacy >
+Advanced Protection then crashed Play services with a
+SecurityException.
+
+Also grant a privileged permission to an updated system app when the
+privapp allowlist explicitly grants it to that package. The update is
+still signed with the factory app's key, the factory app must still be
+privileged, and permissions the allowlist doesn't name stay denied.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ic6b185e6d1b7326288f5b7d797976f98af38c956
+---
+ .../access/permission/AppIdPermissionPolicy.kt    | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt b/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt
+index 8ba08f95f..c9b3960be 100644
+--- a/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt
++++ b/services/permission/java/com/android/server/permission/access/permission/AppIdPermissionPolicy.kt
+@@ -1771,12 +1771,23 @@ class AppIdPermissionPolicy : SchemePolicy() {
+             val shouldGrant =
+                 if (packageState.isUpdatedSystemApp) {
+                     // For updated system applications, a privileged/oem permission
+-                    // is granted only if it had been defined by the original application.
++                    // is granted only if it had been defined by the original application,
++                    // or if the device's privapp allowlist explicitly grants it to this package.
++                    // The latter covers a factory app older than the platform (e.g. a GApps
++                    // package shipping a GmsCore built for the previous Android release): its
++                    // Play Store update requests the new platform's privileged permissions,
++                    // which the allowlist already names, but was denied them and crashed
++                    // (Advanced Protection settings needing MANAGE_ADVANCED_PROTECTION_MODE).
+                     val disabledSystemPackageState =
+                         newState.externalState.disabledSystemPackageStates[packageState.packageName]
+                     val disabledSystemPackage = disabledSystemPackageState?.androidPackage
+                     disabledSystemPackage != null &&
+-                        permission.name in disabledSystemPackage.requestedPermissions &&
++                        (permission.name in disabledSystemPackage.requestedPermissions ||
++                            (permission.isPrivileged &&
++                                getPrivilegedPermissionAllowlistState(
++                                    disabledSystemPackageState,
++                                    permission.name,
++                                ) == true)) &&
+                         shouldGrantPrivilegedOrOemPermission(disabledSystemPackageState, permission)
+                 } else {
+                     shouldGrantPrivilegedOrOemPermission(packageState, permission)
+-- 
+2.55.0
+

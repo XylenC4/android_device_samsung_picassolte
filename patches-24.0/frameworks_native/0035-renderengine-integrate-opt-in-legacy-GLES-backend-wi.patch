@@ -1,0 +1,646 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: html6405 <peter.schelchshorn@mhs-solutions.at>
+Date: Fri, 30 Oct 2026 07:16:51 +0100
+Subject: [PATCH 35/35] renderengine: integrate opt-in legacy GLES backend with
+ current APIs
+
+Port the restored renderer to current draw, fence, texture and creation interfaces. Select GLES before Vulkan probing for legacy drivers, retain modern defaults for other devices, and document unsupported effects. Remove obsolete mock interfaces.
+
+Validated with ARM compile/link and a source-built OTA boot on GT-N8000 using Mali-400 MP/OpenGL ES 2.0, including screenshots and wake/resume.
+
+Change-Id: Ib3d378c8fefedabe2680c05cd68bed9ebb3a3101
+(cherry picked from commit 531450869f8be24b5fc388af45c1f89d4c7c2e87)
+---
+ libs/renderengine/Android.bp                  |  5 ++
+ libs/renderengine/RenderEngine.cpp            |  9 +++
+ libs/renderengine/gl/GLESRenderEngine.cpp     | 73 ++++++++++---------
+ libs/renderengine/gl/GLESRenderEngine.h       | 22 ++++--
+ libs/renderengine/gl/README.legacy.md         | 29 ++++++++
+ .../include/renderengine/RenderEngine.h       | 14 +++-
+ .../include/renderengine/mock/Framebuffer.h   | 36 ---------
+ .../include/renderengine/mock/Image.h         | 36 ---------
+ libs/renderengine/mock/Framebuffer.cpp        | 30 --------
+ libs/renderengine/mock/Image.cpp              | 30 --------
+ services/surfaceflinger/SurfaceFlinger.cpp    |  8 +-
+ 11 files changed, 118 insertions(+), 174 deletions(-)
+ create mode 100644 libs/renderengine/gl/README.legacy.md
+ delete mode 100644 libs/renderengine/include/renderengine/mock/Framebuffer.h
+ delete mode 100644 libs/renderengine/include/renderengine/mock/Image.h
+ delete mode 100644 libs/renderengine/mock/Framebuffer.cpp
+ delete mode 100644 libs/renderengine/mock/Image.cpp
+
+diff --git a/libs/renderengine/Android.bp b/libs/renderengine/Android.bp
+index ba03b58ef2..808fc921c0 100644
+--- a/libs/renderengine/Android.bp
++++ b/libs/renderengine/Android.bp
+@@ -66,6 +66,11 @@ filegroup {
+     name: "librenderengine_sources",
+     srcs: [
+         "ColorSpaces.cpp",
++        "Description.cpp",
++        "Mesh.cpp",
++        "Texture.cpp",
++        "gl/*.cpp",
++        "gl/filters/*.cpp",
+         "ExternalTexture.cpp",
+         "RenderEngine.cpp",
+     ],
+diff --git a/libs/renderengine/RenderEngine.cpp b/libs/renderengine/RenderEngine.cpp
+index f666e99940..9c63e0779e 100644
+--- a/libs/renderengine/RenderEngine.cpp
++++ b/libs/renderengine/RenderEngine.cpp
+@@ -18,6 +18,7 @@
+ 
+ #include "renderengine/ExternalTexture.h"
+ #include "skia/Cache.h"
++#include "gl/GLESRenderEngine.h"
+ #include "skia/GaneshVkRenderEngine.h"
+ #include "skia/GraphiteVkRenderEngine.h"
+ #include "skia/SkiaGLRenderEngine.h"
+@@ -34,6 +35,14 @@ namespace renderengine {
+ 
+ // TODO: b/341728634 - Don't compile Ganesh unless requested once Graphite is the stable default.
+ std::unique_ptr<RenderEngine> RenderEngine::create(const RenderEngineCreationArgs& args) {
++    if (args.legacyGles) {
++        ALOGD("Using legacy GLES RenderEngine");
++        if (args.threaded == Threaded::Yes) {
++            return threaded::RenderEngineThreaded::create(
++                    [args]() { return gl::GLESRenderEngine::create(args); });
++        }
++        return gl::GLESRenderEngine::create(args);
++    }
+     threaded::CreateInstanceFactory createInstanceFactory;
+ 
+     ALOGD("%sRenderEngine with Skia%s Backend (%s)",
+diff --git a/libs/renderengine/gl/GLESRenderEngine.cpp b/libs/renderengine/gl/GLESRenderEngine.cpp
+index f47e27e4d6..1a48224146 100644
+--- a/libs/renderengine/gl/GLESRenderEngine.cpp
++++ b/libs/renderengine/gl/GLESRenderEngine.cpp
+@@ -229,16 +229,16 @@ std::optional<RenderEngine::ContextPriority> GLESRenderEngine::createContextPrio
+     }
+ 
+     switch (args.contextPriority) {
+-        case RenderEngine::ContextPriority::REALTIME:
++        case RenderEngine::ContextPriority::Realtime:
+             if (gl::GLExtensions::getInstance().hasRealtimePriority()) {
+-                return RenderEngine::ContextPriority::REALTIME;
++                return RenderEngine::ContextPriority::Realtime;
+             } else {
+                 ALOGI("Realtime priority unsupported, degrading gracefully to high priority");
+-                return RenderEngine::ContextPriority::HIGH;
++                return RenderEngine::ContextPriority::High;
+             }
+-        case RenderEngine::ContextPriority::HIGH:
+-        case RenderEngine::ContextPriority::MEDIUM:
+-        case RenderEngine::ContextPriority::LOW:
++        case RenderEngine::ContextPriority::High:
++        case RenderEngine::ContextPriority::Medium:
++        case RenderEngine::ContextPriority::Low:
+             return args.contextPriority;
+         default:
+             return std::nullopt;
+@@ -279,12 +279,12 @@ std::unique_ptr<GLESRenderEngine> GLESRenderEngine::create(const RenderEngineCre
+     EGLContext protectedContext = EGL_NO_CONTEXT;
+     if (args.enableProtectedContext && extensions.hasProtectedContent()) {
+         protectedContext =
+-                createEglContext(display, config, nullptr, priority, Protection::PROTECTED);
++                createEglContext(display, config, nullptr, priority, Protection::Protected);
+         ALOGE_IF(protectedContext == EGL_NO_CONTEXT, "Can't create protected context");
+     }
+ 
+     EGLContext ctxt =
+-            createEglContext(display, config, protectedContext, priority, Protection::UNPROTECTED);
++            createEglContext(display, config, protectedContext, priority, Protection::Unprotected);
+ 
+     // if can't create a GL context, we can only abort.
+     LOG_ALWAYS_FATAL_IF(ctxt == EGL_NO_CONTEXT, "EGLContext creation failed");
+@@ -292,7 +292,7 @@ std::unique_ptr<GLESRenderEngine> GLESRenderEngine::create(const RenderEngineCre
+     EGLSurface stub = EGL_NO_SURFACE;
+     if (!extensions.hasSurfacelessContext()) {
+         stub = createStubEglPbufferSurface(display, config, args.pixelFormat,
+-                                           Protection::UNPROTECTED);
++                                           Protection::Unprotected);
+         LOG_ALWAYS_FATAL_IF(stub == EGL_NO_SURFACE, "can't create stub pbuffer");
+     }
+     EGLBoolean success = eglMakeCurrent(display, stub, stub, ctxt);
+@@ -303,14 +303,14 @@ std::unique_ptr<GLESRenderEngine> GLESRenderEngine::create(const RenderEngineCre
+     EGLSurface protectedStub = EGL_NO_SURFACE;
+     if (protectedContext != EGL_NO_CONTEXT && !extensions.hasSurfacelessContext()) {
+         protectedStub = createStubEglPbufferSurface(display, config, args.pixelFormat,
+-                                                    Protection::PROTECTED);
++                                                    Protection::Protected);
+         ALOGE_IF(protectedStub == EGL_NO_SURFACE, "can't create protected stub pbuffer");
+     }
+ 
+     // now figure out what version of GL did we actually get
+     GlesVersion version = parseGlesVersion(extensions.getVersion());
+ 
+-    LOG_ALWAYS_FATAL_IF(args.supportsBackgroundBlur && version < GLES_VERSION_3_0,
++    LOG_ALWAYS_FATAL_IF((args.blurAlgorithm != BlurAlgorithm::None) && version < GLES_VERSION_3_0,
+         "Blurs require OpenGL ES 3.0. Please unset ro.surface_flinger.supports_background_blur");
+ 
+     // initialize the renderer while GL is current
+@@ -379,7 +379,7 @@ EGLConfig GLESRenderEngine::chooseEglConfig(EGLDisplay display, int format, bool
+ GLESRenderEngine::GLESRenderEngine(const RenderEngineCreationArgs& args, EGLDisplay display,
+                                    EGLConfig config, EGLContext ctxt, EGLSurface stub,
+                                    EGLContext protectedContext, EGLSurface protectedStub)
+-      : RenderEngine(args.renderEngineType),
++      : RenderEngine(),
+         mEGLDisplay(display),
+         mEGLConfig(config),
+         mEGLContext(ctxt),
+@@ -442,7 +442,7 @@ GLESRenderEngine::GLESRenderEngine(const RenderEngineCreationArgs& args, EGLDisp
+         mFlushTracer = std::make_unique<FlushTracer>(this);
+     }
+ 
+-    if (args.supportsBackgroundBlur) {
++    if (args.blurAlgorithm != BlurAlgorithm::None) {
+         mBlurFilter = new BlurFilter(*this);
+         checkErrors("BlurFilter creation");
+     }
+@@ -470,12 +470,14 @@ GLESRenderEngine::GLESRenderEngine(const RenderEngineCreationArgs& args, EGLDisp
+              eglGetError());
+ 
+     mShadowTexture = std::make_unique<GLShadowTexture>();
++    glGenTextures(1, &mInputTexture);
+ }
+ 
+ GLESRenderEngine::~GLESRenderEngine() {
+     // Destroy the image manager first.
+     mImageManager = nullptr;
+     mShadowTexture = nullptr;
++    glDeleteTextures(1, &mInputTexture);
+     cleanFramebufferCache();
+     ProgramCache::getInstance().purgeCaches();
+     std::lock_guard<std::mutex> lock(mRenderingMutex);
+@@ -513,10 +515,12 @@ Framebuffer* GLESRenderEngine::getFramebufferForDrawing() {
+     return mDrawingBuffer.get();
+ }
+ 
+-std::future<void> GLESRenderEngine::primeCache() {
++std::future<void> GLESRenderEngine::primeCache(PrimeCacheConfig /*config*/) {
+     ProgramCache::getInstance().primeCache(mInProtectedContext ? mProtectedEGLContext : mEGLContext,
+                                            mPrecacheToneMapperShaderOnly);
+-    return {};
++    std::promise<void> promise;
++    promise.set_value();
++    return promise.get_future();
+ }
+ 
+ base::unique_fd GLESRenderEngine::flush() {
+@@ -746,9 +750,12 @@ void GLESRenderEngine::bindExternalTextureBuffer(uint32_t texName, const sp<Grap
+ }
+ 
+ void GLESRenderEngine::mapExternalTextureBuffer(const sp<GraphicBuffer>& buffer,
+-                                                bool /*isRenderable*/) {
++                                                bool isRenderable) {
+     ATRACE_CALL();
+-    mImageManager->cacheAsync(buffer, nullptr);
++    // Output images are managed by the framebuffer cache, not the input texture cache.
++    if (!isRenderable) {
++        mImageManager->cacheAsync(buffer, nullptr);
++    }
+ }
+ 
+ std::shared_ptr<ImageManager::Barrier> GLESRenderEngine::cacheExternalTextureBufferForTesting(
+@@ -827,7 +834,7 @@ void GLESRenderEngine::unbindExternalTextureBufferInternal(uint64_t bufferId) {
+ }
+ 
+ int GLESRenderEngine::getContextPriority() {
+-    int value;
++    int value = EGL_CONTEXT_PRIORITY_MEDIUM_IMG;
+     eglQueryContext(mEGLDisplay, mEGLContext, EGL_CONTEXT_PRIORITY_LEVEL_IMG, &value);
+     return value;
+ }
+@@ -920,7 +927,7 @@ void GLESRenderEngine::handleRoundedCorners(const DisplaySettings& display,
+     // Finally, we cut the layer into 3 parts, with top and bottom parts having rounded corners
+     // and the middle part without rounded corners.
+     const int32_t radius = ceil(
+-            (layer.geometry.roundedCornersRadius.x + layer.geometry.roundedCornersRadius.y) / 2.0);
++            (layer.geometry.roundedCornersRadii.topLeft.x + layer.geometry.roundedCornersRadii.topLeft.y) / 2.0);
+     const Rect topRect(bounds.left, bounds.top, bounds.right, bounds.top + radius);
+     setScissor(topRect);
+     drawMesh(mesh);
+@@ -970,9 +977,8 @@ void GLESRenderEngine::unbindFrameBuffer(Framebuffer* /*framebuffer*/) {
+ }
+ 
+ bool GLESRenderEngine::canSkipPostRenderCleanup() const {
+-//    return mPriorResourcesCleaned ||
+-//            (mLastDrawFence != nullptr && mLastDrawFence->getStatus() != Fence::Status::Signaled);
+-      return true;
++    // Retain resources across frames: rebinding placeholders stalls legacy Mali drivers.
++    return true;
+ }
+ 
+ void GLESRenderEngine::cleanupPostRender() {
+@@ -1081,8 +1087,9 @@ EGLImageKHR GLESRenderEngine::createFramebufferImageIfNeeded(ANativeWindowBuffer
+ void GLESRenderEngine::drawLayersInternal(
+         const std::shared_ptr<std::promise<FenceResult>>&& resultPromise,
+         const DisplaySettings& display, const std::vector<LayerSettings>& layers,
+-        const std::shared_ptr<ExternalTexture>& buffer, const bool useFramebufferCache,
++        const std::shared_ptr<ExternalTexture>& buffer,
+         base::unique_fd&& bufferFence) {
++    constexpr bool useFramebufferCache = true;
+     ATRACE_CALL();
+     if (layers.empty()) {
+         ALOGV("Drawing empty layer stack");
+@@ -1110,7 +1117,7 @@ void GLESRenderEngine::drawLayersInternal(
+     std::unique_ptr<BindNativeBufferAsFramebuffer> fbo;
+     // Gathering layers that requested blur, we'll need them to decide when to render to an
+     // offscreen buffer, and when to render to the native buffer.
+-    std::deque<const LayerSettings> blurLayers;
++    std::deque<LayerSettings> blurLayers;
+     if (CC_LIKELY(mBlurFilter != nullptr)) {
+         for (const auto& layer : layers) {
+             if (layer.backgroundBlurRadius > 0) {
+@@ -1238,11 +1245,11 @@ void GLESRenderEngine::drawLayersInternal(
+ 
+             sp<GraphicBuffer> gBuf = layer.source.buffer.buffer->getBuffer();
+             validateInputBufferUsage(gBuf);
+-            bindExternalTextureBuffer(layer.source.buffer.textureName, gBuf,
++            bindExternalTextureBuffer(mInputTexture, gBuf,
+                                       layer.source.buffer.fence);
+ 
+             usePremultipliedAlpha = layer.source.buffer.usePremultipliedAlpha;
+-            Texture texture(Texture::TEXTURE_EXTERNAL, layer.source.buffer.textureName);
++            Texture texture(Texture::TEXTURE_EXTERNAL, mInputTexture);
+             mat4 texMatrix = layer.source.buffer.textureTransform;
+ 
+             texture.setMatrix(texMatrix.asArray());
+@@ -1266,7 +1273,7 @@ void GLESRenderEngine::drawLayersInternal(
+         const half3 solidColor = layer.source.solidColor;
+         const half4 color = half4(solidColor.r, solidColor.g, solidColor.b, layer.alpha);
+         const float radius =
+-                (layer.geometry.roundedCornersRadius.x + layer.geometry.roundedCornersRadius.y) /
++                (layer.geometry.roundedCornersRadii.topLeft.x + layer.geometry.roundedCornersRadii.topLeft.y) /
+                 2.0f;
+         // Buffer sources will have a black solid color ignored in the shader,
+         // so in that scenario the solid color passed here is arbitrary.
+@@ -1654,22 +1661,22 @@ EGLContext GLESRenderEngine::createEglContext(EGLDisplay display, EGLConfig conf
+     if (contextPriority) {
+         contextAttributes.push_back(EGL_CONTEXT_PRIORITY_LEVEL_IMG);
+         switch (*contextPriority) {
+-            case ContextPriority::REALTIME:
++            case ContextPriority::Realtime:
+                 contextAttributes.push_back(EGL_CONTEXT_PRIORITY_REALTIME_NV);
+                 break;
+-            case ContextPriority::MEDIUM:
++            case ContextPriority::Medium:
+                 contextAttributes.push_back(EGL_CONTEXT_PRIORITY_MEDIUM_IMG);
+                 break;
+-            case ContextPriority::LOW:
++            case ContextPriority::Low:
+                 contextAttributes.push_back(EGL_CONTEXT_PRIORITY_LOW_IMG);
+                 break;
+-            case ContextPriority::HIGH:
++            case ContextPriority::High:
+             default:
+                 contextAttributes.push_back(EGL_CONTEXT_PRIORITY_HIGH_IMG);
+                 break;
+         }
+     }
+-    if (protection == Protection::PROTECTED) {
++    if (protection == Protection::Protected) {
+         contextAttributes.push_back(EGL_PROTECTED_CONTENT_EXT);
+         contextAttributes.push_back(EGL_TRUE);
+     }
+@@ -1704,7 +1711,7 @@ EGLSurface GLESRenderEngine::createStubEglPbufferSurface(EGLDisplay display, EGL
+     attributes.push_back(1);
+     attributes.push_back(EGL_HEIGHT);
+     attributes.push_back(1);
+-    if (protection == Protection::PROTECTED) {
++    if (protection == Protection::Protected) {
+         attributes.push_back(EGL_PROTECTED_CONTENT_EXT);
+         attributes.push_back(EGL_TRUE);
+     }
+diff --git a/libs/renderengine/gl/GLESRenderEngine.h b/libs/renderengine/gl/GLESRenderEngine.h
+index f5368d4e9f..3d2d9740d7 100644
+--- a/libs/renderengine/gl/GLESRenderEngine.h
++++ b/libs/renderengine/gl/GLESRenderEngine.h
+@@ -29,6 +29,8 @@
+ #include <GLES2/gl2.h>
+ #include <android-base/thread_annotations.h>
+ #include <renderengine/RenderEngine.h>
++#include <renderengine/Framebuffer.h>
++#include <renderengine/Image.h>
+ #include <renderengine/private/Description.h>
+ #include <sys/types.h>
+ #include <ui/FenceResult.h>
+@@ -58,9 +60,9 @@ public:
+                      EGLSurface protectedStub);
+     ~GLESRenderEngine() override EXCLUDES(mRenderingMutex);
+ 
+-    std::future<void> primeCache() override;
+-    void genTextures(size_t count, uint32_t* names) override;
+-    void deleteTextures(size_t count, uint32_t const* names) override;
++    std::future<void> primeCache(PrimeCacheConfig config) override;
++    void genTextures(size_t count, uint32_t* names);
++    void deleteTextures(size_t count, uint32_t const* names);
+     bool isProtected() const { return mInProtectedContext; }
+     bool supportsProtectedContent() const override;
+     void useProtectedContext(bool useProtectedContext) override;
+@@ -107,7 +109,15 @@ protected:
+                             const DisplaySettings& display,
+                             const std::vector<LayerSettings>& layers,
+                             const std::shared_ptr<ExternalTexture>& buffer,
+-                            const bool useFramebufferCache, base::unique_fd&& bufferFence) override;
++                            base::unique_fd&& bufferFence) override;
++
++    void tonemapAndDrawGainmapInternal(
++            const std::shared_ptr<std::promise<FenceResult>>&& resultPromise,
++            const std::shared_ptr<ExternalTexture>&, base::borrowed_fd&&, float, ui::Dataspace,
++            const std::shared_ptr<ExternalTexture>&,
++            const std::shared_ptr<ExternalTexture>&) override {
++        resultPromise->set_value(base::unexpected(INVALID_OPERATION));
++    }
+ 
+ private:
+     friend class BindNativeBufferAsFramebuffer;
+@@ -144,7 +154,7 @@ private:
+     void bindExternalTextureImage(uint32_t texName, const Image& image);
+     void bindExternalTextureBuffer(uint32_t texName, const sp<GraphicBuffer>& buffer,
+                                    const sp<Fence>& fence) EXCLUDES(mRenderingMutex);
+-    void cleanFramebufferCache() EXCLUDES(mFramebufferImageCacheMutex) override;
++    void cleanFramebufferCache() EXCLUDES(mFramebufferImageCacheMutex);
+ 
+     // A data space is considered HDR data space if it has BT2020 color space
+     // with PQ or HLG transfer function.
+@@ -198,6 +208,8 @@ private:
+     EGLSurface mProtectedStubSurface;
+     GLint mMaxViewportDims[2];
+     GLint mMaxTextureSize;
++    // Rebound for each input layer; EGLImages remain cached by buffer ID.
++    GLuint mInputTexture = 0;
+     GLuint mVpWidth;
+     GLuint mVpHeight;
+     Description mState;
+diff --git a/libs/renderengine/gl/README.legacy.md b/libs/renderengine/gl/README.legacy.md
+new file mode 100644
+index 0000000000..b805c99dce
+--- /dev/null
++++ b/libs/renderengine/gl/README.legacy.md
+@@ -0,0 +1,29 @@
++# Legacy GLES RenderEngine
++
++This backend restores the OpenGL ES 2 renderer for legacy drivers such as the
++Exynos 4412 Mali stack. It is opt-in; the default Skia backend selection is
++unchanged.
++
++Set `debug.renderengine.backend=gles` for rendering on the calling thread, or
++`debug.renderengine.backend=threaded` for the threaded wrapper. SurfaceFlinger
++handles these values before probing Vulkan support.
++
++Sources: html6405/android_frameworks_native, branch `lineage-21.0-r08`, tip
++`5255e5d255`. This includes the GLES restoration (`6db912d6f3`), String8 fixes
++(`a88f414373`), and the Mali post-render cleanup workaround (`5255e5d255`).
++The LineageOS 23 port uses the current RenderEngine draw/fence interface,
++creation arguments, texture mapping, and threaded wrapper. Framebuffer caching
++stays private to this backend. Shader priming returns a completed future.
++
++Limitations inherited from the legacy renderer:
++
++- HDR gainmap generation is unsupported and returns `INVALID_OPERATION`.
++- Rounded corners use a uniform radius derived from the top-left corner.
++- New Skia effects (including edge extension, display LUTs, and box shadows)
++  are not implemented here.
++- Per-frame post-render resource cleanup is skipped to avoid legacy Mali stalls;
++  resource destruction still happens when the engine is destroyed.
++
++A successful build does not establish driver compatibility. Verify on device
++with SurfaceFlinger logs/dumps and a boot through to the launcher, then check
++rotation, screenshots, and suspend/resume.
+diff --git a/libs/renderengine/include/renderengine/RenderEngine.h b/libs/renderengine/include/renderengine/RenderEngine.h
+index 3dd2faad99..48d4598727 100644
+--- a/libs/renderengine/include/renderengine/RenderEngine.h
++++ b/libs/renderengine/include/renderengine/RenderEngine.h
+@@ -358,6 +358,8 @@ protected:
+ };
+ 
+ struct RenderEngineCreationArgs {
++    // Opt-in compatibility backend for drivers that cannot run Skia.
++    bool legacyGles;
+     int pixelFormat;
+     uint32_t imageCacheSize;
+     bool useColorManagement;
+@@ -373,14 +375,15 @@ struct RenderEngineCreationArgs {
+ 
+ private:
+     // must be created by Builder via constructor with full argument list
+-    RenderEngineCreationArgs(int _pixelFormat, uint32_t _imageCacheSize,
++    RenderEngineCreationArgs(bool _legacyGles, int _pixelFormat, uint32_t _imageCacheSize,
+                              bool _enableProtectedContext, bool _precacheToneMapperShaderOnly,
+                              RenderEngine::BlurAlgorithm _blurAlgorithm,
+                              RenderEngine::ContextPriority _contextPriority,
+                              RenderEngine::Threaded _threaded,
+                              RenderEngine::GraphicsApi _graphicsApi,
+                              RenderEngine::SkiaBackend _skiaBackend)
+-          : pixelFormat(_pixelFormat),
++          : legacyGles(_legacyGles),
++            pixelFormat(_pixelFormat),
+             imageCacheSize(_imageCacheSize),
+             enableProtectedContext(_enableProtectedContext),
+             precacheToneMapperShaderOnly(_precacheToneMapperShaderOnly),
+@@ -395,6 +398,10 @@ private:
+ struct RenderEngineCreationArgs::Builder {
+     Builder() {}
+ 
++    Builder& setLegacyGles(bool enabled) {
++        legacyGles = enabled;
++        return *this;
++    }
+     Builder& setPixelFormat(int pixelFormat) {
+         this->pixelFormat = pixelFormat;
+         return *this;
+@@ -432,12 +439,13 @@ struct RenderEngineCreationArgs::Builder {
+         return *this;
+     }
+     RenderEngineCreationArgs build() const {
+-        return RenderEngineCreationArgs(pixelFormat, imageCacheSize, enableProtectedContext,
++        return RenderEngineCreationArgs(legacyGles, pixelFormat, imageCacheSize, enableProtectedContext,
+                                         precacheToneMapperShaderOnly, blurAlgorithm,
+                                         contextPriority, threaded, graphicsApi, skiaBackend);
+     }
+ 
+ private:
++    bool legacyGles = false;
+     // 1 means RGBA_8888
+     int pixelFormat = 1;
+     uint32_t imageCacheSize = 0;
+diff --git a/libs/renderengine/include/renderengine/mock/Framebuffer.h b/libs/renderengine/include/renderengine/mock/Framebuffer.h
+deleted file mode 100644
+index dfb6a4e41e..0000000000
+--- a/libs/renderengine/include/renderengine/mock/Framebuffer.h
++++ /dev/null
+@@ -1,36 +0,0 @@
+-/*
+- * Copyright 2018 The Android Open Source Project
+- *
+- * Licensed under the Apache License, Version 2.0 (the "License");
+- * you may not use this file except in compliance with the License.
+- * You may obtain a copy of the License at
+- *
+- *      http://www.apache.org/licenses/LICENSE-2.0
+- *
+- * Unless required by applicable law or agreed to in writing, software
+- * distributed under the License is distributed on an "AS IS" BASIS,
+- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+- * See the License for the specific language governing permissions and
+- * limitations under the License.
+- */
+-
+-#pragma once
+-
+-#include <gmock/gmock.h>
+-#include <renderengine/Framebuffer.h>
+-
+-namespace android {
+-namespace renderengine {
+-namespace mock {
+-
+-class Framebuffer : public renderengine::Framebuffer {
+-public:
+-    Framebuffer();
+-    ~Framebuffer() override;
+-
+-    MOCK_METHOD3(setNativeWindowBuffer, bool(ANativeWindowBuffer*, bool, const bool));
+-};
+-
+-} // namespace mock
+-} // namespace renderengine
+-} // namespace android
+diff --git a/libs/renderengine/include/renderengine/mock/Image.h b/libs/renderengine/include/renderengine/mock/Image.h
+deleted file mode 100644
+index 2b0eed1173..0000000000
+--- a/libs/renderengine/include/renderengine/mock/Image.h
++++ /dev/null
+@@ -1,36 +0,0 @@
+-/*
+- * Copyright 2018 The Android Open Source Project
+- *
+- * Licensed under the Apache License, Version 2.0 (the "License");
+- * you may not use this file except in compliance with the License.
+- * You may obtain a copy of the License at
+- *
+- *      http://www.apache.org/licenses/LICENSE-2.0
+- *
+- * Unless required by applicable law or agreed to in writing, software
+- * distributed under the License is distributed on an "AS IS" BASIS,
+- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+- * See the License for the specific language governing permissions and
+- * limitations under the License.
+- */
+-
+-#pragma once
+-
+-#include <gmock/gmock.h>
+-#include <renderengine/Image.h>
+-
+-namespace android {
+-namespace renderengine {
+-namespace mock {
+-
+-class Image : public renderengine::Image {
+-public:
+-    Image();
+-    ~Image() override;
+-
+-    MOCK_METHOD2(setNativeWindowBuffer, bool(ANativeWindowBuffer* buffer, bool isProtected));
+-};
+-
+-} // namespace mock
+-} // namespace renderengine
+-} // namespace android
+diff --git a/libs/renderengine/mock/Framebuffer.cpp b/libs/renderengine/mock/Framebuffer.cpp
+deleted file mode 100644
+index fbdcaab697..0000000000
+--- a/libs/renderengine/mock/Framebuffer.cpp
++++ /dev/null
+@@ -1,30 +0,0 @@
+-/*
+- * Copyright 2018 The Android Open Source Project
+- *
+- * Licensed under the Apache License, Version 2.0 (the "License");
+- * you may not use this file except in compliance with the License.
+- * You may obtain a copy of the License at
+- *
+- *      http://www.apache.org/licenses/LICENSE-2.0
+- *
+- * Unless required by applicable law or agreed to in writing, software
+- * distributed under the License is distributed on an "AS IS" BASIS,
+- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+- * See the License for the specific language governing permissions and
+- * limitations under the License.
+- */
+-
+-#include <renderengine/mock/Framebuffer.h>
+-
+-namespace android {
+-namespace renderengine {
+-namespace mock {
+-
+-// The Google Mock documentation recommends explicit non-header instantiations
+-// for better compile time performance.
+-Framebuffer::Framebuffer() = default;
+-Framebuffer::~Framebuffer() = default;
+-
+-} // namespace mock
+-} // namespace renderengine
+-} // namespace android
+diff --git a/libs/renderengine/mock/Image.cpp b/libs/renderengine/mock/Image.cpp
+deleted file mode 100644
+index 57f4346f8f..0000000000
+--- a/libs/renderengine/mock/Image.cpp
++++ /dev/null
+@@ -1,30 +0,0 @@
+-/*
+- * Copyright 2018 The Android Open Source Project
+- *
+- * Licensed under the Apache License, Version 2.0 (the "License");
+- * you may not use this file except in compliance with the License.
+- * You may obtain a copy of the License at
+- *
+- *      http://www.apache.org/licenses/LICENSE-2.0
+- *
+- * Unless required by applicable law or agreed to in writing, software
+- * distributed under the License is distributed on an "AS IS" BASIS,
+- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+- * See the License for the specific language governing permissions and
+- * limitations under the License.
+- */
+-
+-#include <renderengine/mock/Image.h>
+-
+-namespace android {
+-namespace renderengine {
+-namespace mock {
+-
+-// The Google Mock documentation recommends explicit non-header instantiations
+-// for better compile time performance.
+-Image::Image() = default;
+-Image::~Image() = default;
+-
+-} // namespace mock
+-} // namespace renderengine
+-} // namespace android
+diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
+index 6a7a135cc4..8a118e0509 100644
+--- a/services/surfaceflinger/SurfaceFlinger.cpp
++++ b/services/surfaceflinger/SurfaceFlinger.cpp
+@@ -900,7 +900,13 @@ void chooseRenderEngineType(renderengine::RenderEngineCreationArgs::Builder& bui
+ 
+     // TODO: b/293371537 - Once GraphiteVk is deemed relatively stable, log a warning that
+     // PROPERTY_DEBUG_RENDERENGINE_BACKEND is deprecated
+-    if (strcmp(prop, "skiagl") == 0) {
++    if (strcmp(prop, "gles") == 0 || strcmp(prop, "threaded") == 0) {
++        builder.setLegacyGles(true)
++                .setThreaded(strcmp(prop, "threaded") == 0
++                                     ? renderengine::RenderEngine::Threaded::Yes
++                                     : renderengine::RenderEngine::Threaded::No)
++                .setGraphicsApi(renderengine::RenderEngine::GraphicsApi::GL);
++    } else if (strcmp(prop, "skiagl") == 0) {
+         builder.setThreaded(renderengine::RenderEngine::Threaded::No)
+                 .setGraphicsApi(renderengine::RenderEngine::GraphicsApi::GL);
+     } else if (strcmp(prop, "skiaglthreaded") == 0) {
+-- 
+2.55.0
+

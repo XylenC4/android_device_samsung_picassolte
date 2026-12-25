@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:50:24 +0100
+Subject: [PATCH 47/77] SystemUI: Don't scroll the carrier text during a face
+ scan
+
+A carrier text that doesn't fit (e.g. without a SIM) scrolls for as long
+as the lock screen shows, redrawing it at 60 fps. On a Note 3 that takes
+0.65 of a CPU core away from the software face unlock. Start scrolling
+once the scan is over.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: I782b294ce32d9b3b4b6266322ac7a8987fc6ce1e
+---
+ .../keyguard/CarrierTextController.java       | 32 +++++++++++++++++--
+ 1 file changed, 29 insertions(+), 3 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/keyguard/CarrierTextController.java b/packages/SystemUI/src/com/android/keyguard/CarrierTextController.java
+index 33f9ecd03..cc3ae0f9c 100644
+--- a/packages/SystemUI/src/com/android/keyguard/CarrierTextController.java
++++ b/packages/SystemUI/src/com/android/keyguard/CarrierTextController.java
+@@ -16,6 +16,8 @@
+ 
+ package com.android.keyguard;
+ 
++import android.hardware.biometrics.BiometricSourceType;
++
+ import com.android.systemui.util.ViewController;
+ 
+ import javax.inject.Inject;
+@@ -26,6 +28,16 @@ import javax.inject.Inject;
+ public class CarrierTextController extends ViewController<CarrierText> {
+     private final CarrierTextManager mCarrierTextManager;
+     private final KeyguardUpdateMonitor mKeyguardUpdateMonitor;
++    /** Whether the device is awake, i.e. the text may scroll if it is too long. */
++    private boolean mAwake;
++    private final KeyguardUpdateMonitorCallback mFaceScanCallback =
++            new KeyguardUpdateMonitorCallback() {
++                @Override
++                public void onBiometricRunningStateChanged(
++                        boolean running, BiometricSourceType biometricSourceType) {
++                    if (biometricSourceType == BiometricSourceType.FACE) updateMarquee();
++                }
++            };
+     private final CarrierTextManager.CarrierTextCallback mCarrierTextCallback =
+             new CarrierTextManager.CarrierTextCallback() {
+                 @Override
+@@ -35,12 +47,14 @@ public class CarrierTextController extends ViewController<CarrierText> {
+ 
+                 @Override
+                 public void startedGoingToSleep() {
+-                    mView.setSelected(false);
++                    mAwake = false;
++                    updateMarquee();
+                 }
+ 
+                 @Override
+                 public void finishedWakingUp() {
+-                    mView.setSelected(true);
++                    mAwake = true;
++                    updateMarquee();
+                 }
+             };
+ 
+@@ -61,16 +75,28 @@ public class CarrierTextController extends ViewController<CarrierText> {
+     @Override
+     protected void onInit() {
+         super.onInit();
+-        mView.setSelected(mKeyguardUpdateMonitor.isDeviceInteractive());
++        mAwake = mKeyguardUpdateMonitor.isDeviceInteractive();
++        updateMarquee();
++    }
++
++    /**
++     * Scrolls the text (if it is too long) while the device is awake, but not during a face scan:
++     * the scrolling redraws the lock screen for every display frame, which takes most of a CPU away
++     * from the software face unlock.
++     */
++    private void updateMarquee() {
++        mView.setSelected(mAwake && !mKeyguardUpdateMonitor.isFaceAuthOrDetectionRunning());
+     }
+ 
+     @Override
+     protected void onViewAttached() {
+         mCarrierTextManager.setListening(mCarrierTextCallback);
++        mKeyguardUpdateMonitor.registerCallback(mFaceScanCallback);
+     }
+ 
+     @Override
+     protected void onViewDetached() {
+         mCarrierTextManager.setListening(null);
++        mKeyguardUpdateMonitor.removeCallback(mFaceScanCallback);
+     }
+ }
+-- 
+2.55.0
+

@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 06:09:19 +0100
+Subject: [PATCH 3/8] LineageSettingsProvider: Make the
+ button-backlight-only-when-pressed default overlayable
+
+Add def_button_backlight_only_when_pressed (false, the current behaviour)
+and load it into LineageSettings.System.BUTTON_BACKLIGHT_ONLY_WHEN_PRESSED
+so devices can light their keys only when pressed by default.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I297e0b8a3ce5c011df588c8bdc3410e451bd00c0
+---
+ packages/LineageSettingsProvider/res/values/defaults.xml       | 3 +++
+ .../org/lineageos/lineagesettings/LineageDatabaseHelper.java   | 3 +++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/packages/LineageSettingsProvider/res/values/defaults.xml b/packages/LineageSettingsProvider/res/values/defaults.xml
+index 5c8ea929..e652ebdb 100644
+--- a/packages/LineageSettingsProvider/res/values/defaults.xml
++++ b/packages/LineageSettingsProvider/res/values/defaults.xml
+@@ -75,6 +75,9 @@
+     -->
+     <integer name="def_clock_position">2</integer>
+ 
++    <!-- Default for LineageSettings.System.BUTTON_BACKLIGHT_ONLY_WHEN_PRESSED -->
++    <bool name="def_button_backlight_only_when_pressed">false</bool>
++
+     <!-- Defaults for AOSP Global -->
+ 
+     <!-- Default for Settings.Global.DISABLE_WINDOW_BLURS -->
+diff --git a/packages/LineageSettingsProvider/src/org/lineageos/lineagesettings/LineageDatabaseHelper.java b/packages/LineageSettingsProvider/src/org/lineageos/lineagesettings/LineageDatabaseHelper.java
+index 40a820e0..d8593e2e 100644
+--- a/packages/LineageSettingsProvider/src/org/lineageos/lineagesettings/LineageDatabaseHelper.java
++++ b/packages/LineageSettingsProvider/src/org/lineageos/lineagesettings/LineageDatabaseHelper.java
+@@ -485,6 +485,9 @@ public class LineageDatabaseHelper extends SQLiteOpenHelper{
+             loadBooleanSetting(stmt, LineageSettings.System.SWAP_VOLUME_KEYS_ON_ROTATION,
+                     R.bool.def_swap_volume_keys_on_rotation);
+ 
++            loadBooleanSetting(stmt, LineageSettings.System.BUTTON_BACKLIGHT_ONLY_WHEN_PRESSED,
++                    R.bool.def_button_backlight_only_when_pressed);
++
+             loadIntegerSetting(stmt, LineageSettings.System.STATUS_BAR_BATTERY_STYLE,
+                     R.integer.def_battery_style);
+ 
+-- 
+2.55.0
+

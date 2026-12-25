@@ -1,0 +1,198 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 16:45:50 +0100
+Subject: [PATCH 53/77] SettingsLib: Let devices spread the steps of their
+ panel over the slider
+
+The curve of the brightness slider expects a panel that has many evenly
+spaced levels. Panels that only have a few dozen steps, or whose lowest
+levels all look the same, leave dead zones: on the Galaxy Note 3 nothing
+happened in the first quarter of the slider.
+
+config_screenBrightnessSliderLevels lists the levels where the panel
+really changes. Each of them gets the same share of the slider then, in
+the quick settings as well as in the settings app. Without the list
+nothing changes.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: Id58d87e0cc8e15c61675ce1792c601ca307ee053
+---
+ core/res/res/values/config.xml                |  7 +++
+ core/res/res/values/symbols.xml               |  1 +
+ .../settingslib/display/BrightnessUtils.java  | 58 +++++++++++++++++++
+ .../display/BrightnessUtilsTest.java          | 25 ++++++++
+ 4 files changed, 91 insertions(+)
+
+diff --git a/core/res/res/values/config.xml b/core/res/res/values/config.xml
+index a19202ff1..5e724eba6 100644
+--- a/core/res/res/values/config.xml
++++ b/core/res/res/values/config.xml
+@@ -1607,6 +1607,13 @@
+     config_screenBrightnessSettingDefaultFloat instead -->
+     <integer name="config_screenBrightnessSettingDefault">102</integer>
+ 
++    <!-- Brightness levels (1 to 255) at evenly spaced positions of the brightness slider: the
++         first one at its left end, the last one at its right end. For panels that only have few
++         steps, or whose lowest levels all look the same: with the levels where the panel really
++         changes, every step gets the same share of the slider. If this is empty, the slider
++         follows a gamma curve that expects a panel with many even steps. -->
++    <integer-array name="config_screenBrightnessSliderLevels" />
++
+     <!-- Maximum screen brightness setting when screen brightness capped in Wear Bedtime mode.
+     The value must be in the range [0, 255]. -->
+     <integer name="config_screenBrightnessCapForWearBedtimeMode">20</integer>
+diff --git a/core/res/res/values/symbols.xml b/core/res/res/values/symbols.xml
+index f20a2b6a0..1c5558cd5 100644
+--- a/core/res/res/values/symbols.xml
++++ b/core/res/res/values/symbols.xml
+@@ -2270,6 +2270,7 @@
+   <java-symbol type="integer" name="config_screenBrightnessSettingMinimum" />
+   <java-symbol type="integer" name="config_screenBrightnessSettingMaximum" />
+   <java-symbol type="integer" name="config_screenBrightnessSettingDefault" />
++  <java-symbol type="array" name="config_screenBrightnessSliderLevels" />
+   <java-symbol type="integer" name="config_screenBrightnessCapForWearBedtimeMode" />
+   <java-symbol type="dimen" name="config_screenBrightnessSettingMinimumFloat" />
+   <java-symbol type="dimen" name="config_screenBrightnessSettingMaximumFloat" />
+diff --git a/packages/SettingsLib/DisplayUtils/src/com/android/settingslib/display/BrightnessUtils.java b/packages/SettingsLib/DisplayUtils/src/com/android/settingslib/display/BrightnessUtils.java
+index 3c06f8ae9..929281252 100644
+--- a/packages/SettingsLib/DisplayUtils/src/com/android/settingslib/display/BrightnessUtils.java
++++ b/packages/SettingsLib/DisplayUtils/src/com/android/settingslib/display/BrightnessUtils.java
+@@ -16,9 +16,12 @@
+ 
+ package com.android.settingslib.display;
+ 
++import android.content.res.Resources;
+ import android.os.SystemProperties;
+ import android.util.MathUtils;
+ 
++import com.android.internal.annotations.VisibleForTesting;
++
+ /** Utility methods for calculating the display brightness. */
+ public class BrightnessUtils {
+ 
+@@ -28,12 +31,56 @@ public class BrightnessUtils {
+     public static final int GAMMA_SPACE_MIN = 0;
+     public static final int GAMMA_SPACE_MAX = 65535;
+ 
++    // Levels for brightness 0 and 1, see BrightnessSynchronizer.brightnessFloatToInt()
++    private static final int LEVEL_MIN = 1;
++    private static final int LEVEL_MAX = 255;
++
++    /**
++     * Levels at evenly spaced positions of the slider, from its start to its end. Empty on most
++     * devices, which use the gamma curve below.
++     */
++    private static final int[] sSliderLevels = Resources.getSystem().getIntArray(
++            com.android.internal.R.array.config_screenBrightnessSliderLevels);
++
+     // Hybrid Log Gamma constant values
+     private static final float R = 0.5f;
+     private static final float A = 0.17883277f;
+     private static final float B = 0.28466892f;
+     private static final float C = 0.55991073f;
+ 
++    /**
++     * Looks up the brightness for a position of the slider in a list of levels.
++     *
++     * @param levels levels at evenly spaced positions, in ascending order, at least two
++     * @param normalizedVal position of the slider, from 0 to 1
++     * @return brightness from 0 to 1
++     */
++    @VisibleForTesting
++    static float sliderToBrightness(int[] levels, float normalizedVal) {
++        final float pos = MathUtils.constrain(normalizedVal, 0f, 1f) * (levels.length - 1);
++        final int i = Math.min((int) pos, levels.length - 2);
++        return MathUtils.norm(LEVEL_MIN, LEVEL_MAX,
++                MathUtils.lerp(levels[i], levels[i + 1], pos - i));
++    }
++
++    /**
++     * Looks up the position of the slider for a brightness in a list of levels.
++     *
++     * @param levels levels at evenly spaced positions, in ascending order, at least two
++     * @param brightness brightness from 0 to 1
++     * @return position of the slider, from 0 to 1
++     */
++    @VisibleForTesting
++    static float brightnessToSlider(int[] levels, float brightness) {
++        final float level = MathUtils.constrain(MathUtils.lerp(LEVEL_MIN, LEVEL_MAX, brightness),
++                levels[0], levels[levels.length - 1]);
++        int i = 0;
++        while (i < levels.length - 2 && level >= levels[i + 1]) {
++            i++;
++        }
++        return (i + MathUtils.norm(levels[i], levels[i + 1], level)) / (levels.length - 1);
++    }
++
+     /**
+      * A function for converting from the gamma space that the slider works in to the
+      * linear space that the setting works in.
+@@ -62,6 +109,10 @@ public class BrightnessUtils {
+         if (sDisableGammaConversion) {
+             return Math.round(MathUtils.lerp(min, max, normalizedVal));
+         }
++        if (sSliderLevels.length > 1) {
++            return Math.round(
++                    MathUtils.lerp(min, max, sliderToBrightness(sSliderLevels, normalizedVal)));
++        }
+ 
+         final float ret;
+         if (normalizedVal <= R) {
+@@ -90,6 +141,9 @@ public class BrightnessUtils {
+         if (sDisableGammaConversion) {
+             return MathUtils.lerp(min, max, normalizedVal);
+         }
++        if (sSliderLevels.length > 1) {
++            return MathUtils.lerp(min, max, sliderToBrightness(sSliderLevels, normalizedVal));
++        }
+ 
+         final float ret;
+         if (normalizedVal <= R) {
+@@ -146,6 +200,10 @@ public class BrightnessUtils {
+             final float normalizedVal = MathUtils.norm(min, max, val);
+             return Math.round(MathUtils.lerp(GAMMA_SPACE_MIN, GAMMA_SPACE_MAX, normalizedVal));
+         }
++        if (sSliderLevels.length > 1) {
++            return Math.round(MathUtils.lerp(GAMMA_SPACE_MIN, GAMMA_SPACE_MAX,
++                    brightnessToSlider(sSliderLevels, MathUtils.norm(min, max, val))));
++        }
+ 
+         // For some reason, HLG normalizes to the range [0, 12] rather than [0, 1]
+         final float normalizedVal = MathUtils.norm(min, max, val) * 12;
+diff --git a/packages/SettingsLib/tests/robotests/src/com/android/settingslib/display/BrightnessUtilsTest.java b/packages/SettingsLib/tests/robotests/src/com/android/settingslib/display/BrightnessUtilsTest.java
+index 1b20f2c0a..9c8082fc6 100644
+--- a/packages/SettingsLib/tests/robotests/src/com/android/settingslib/display/BrightnessUtilsTest.java
++++ b/packages/SettingsLib/tests/robotests/src/com/android/settingslib/display/BrightnessUtilsTest.java
+@@ -64,4 +64,29 @@ public class BrightnessUtilsTest {
+         assertThat(BrightnessUtils.convertGammaToLinearFloat(GAMMA_SPACE_MAX, MIN_FLOAT, MAX_FLOAT))
+                 .isEqualTo(MAX_FLOAT);
+     }
++
++    @Test
++    public void sliderLevels_shouldBeEvenlySpaced() {
++        final int[] levels = {5, 6, 8, 255};
++
++        assertThat(BrightnessUtils.sliderToBrightness(levels, 0f)).isWithin(1e-6f)
++                .of(4 / 254f);
++        assertThat(BrightnessUtils.sliderToBrightness(levels, 1 / 3f)).isWithin(1e-6f)
++                .of(5 / 254f);
++        assertThat(BrightnessUtils.sliderToBrightness(levels, 0.5f)).isWithin(1e-6f)
++                .of(6 / 254f);
++        assertThat(BrightnessUtils.sliderToBrightness(levels, 1f)).isEqualTo(1f);
++    }
++
++    @Test
++    public void sliderLevels_shouldConvertBack() {
++        final int[] levels = {5, 6, 8, 255};
++
++        assertThat(BrightnessUtils.brightnessToSlider(levels, 0f)).isEqualTo(0f);
++        assertThat(BrightnessUtils.brightnessToSlider(levels, 1f)).isEqualTo(1f);
++        for (float pos = 0; pos <= 1; pos += 0.05f) {
++            assertThat(BrightnessUtils.brightnessToSlider(levels,
++                    BrightnessUtils.sliderToBrightness(levels, pos))).isWithin(1e-4f).of(pos);
++        }
++    }
+ }
+-- 
+2.55.0
+

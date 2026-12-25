@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 19:48:12 +0100
+Subject: [PATCH 36/77] SystemUI: Keep QS off-screen on the keyguard with face
+ bypass
+
+With face unlock bypass, getHeaderTranslation() slid QQS in on the
+keyguard following the bypass appear fraction (the layout for a pinned
+heads-up). After boot that left QS "in view": the QS/notification clip
+bound sat at 764 px, and since it is also the keyguard status bar's top
+clipping, the lock screen status bar was clipped away. That layout isn't
+supported with Compose QS (heads-ups are no longer pinned on the
+keyguard for bypass), so translate QS off-screen on the keyguard either
+way.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Iad055db60ea80671ae6aeebf52ea198ad4c45f10
+---
+ .../android/systemui/shade/QuickSettingsControllerImpl.java | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/QuickSettingsControllerImpl.java b/packages/SystemUI/src/com/android/systemui/shade/QuickSettingsControllerImpl.java
+index fcced6f96..6cc296546 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/QuickSettingsControllerImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/shade/QuickSettingsControllerImpl.java
+@@ -773,7 +773,11 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
+             // in split shade QS don't translate, just (un)squish and overshoot
+             return 0;
+         }
+-        if (mBarState == KEYGUARD && !mKeyguardBypassController.getBypassEnabled()) {
++        // Keep QS off-screen on the keyguard with face unlock bypass too. The bypass layout
++        // (QQS slid in above a pinned heads-up, see HeadsUpManagerImpl) isn't supported with
++        // Compose QS; after boot its appear fraction left QS "in view", and the resulting clip
++        // bound (also the keyguard status bar's top clipping) hid the lock screen status bar.
++        if (mBarState == KEYGUARD) {
+             return -mQs.getQsMinExpansionHeight();
+         }
+         float appearAmount = mNotificationStackScrollLayoutController
+-- 
+2.55.0
+

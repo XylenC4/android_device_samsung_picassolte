@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: XylenC4 <6434939+XylenC4@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 03:23:33 +0100
+Subject: [PATCH 1/2] fs_mgr: Disable quotas/projid on legacy devices
+
+Port of SpinStudios77 lineage-23.2 system/core commits 'Disable quotas on legacy devices with encryption disabled' and 'Disable project_quota on old devices' (fs_mgr moved to system/fs/fs_mgr in Android 17).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I15d0b5079bfaed393bcf0113a7260d4d089c6576
+---
+ fs_mgr.cpp | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/fs_mgr.cpp b/fs_mgr.cpp
+index de1ba254..6fffeb72 100644
+--- a/fs_mgr.cpp
++++ b/fs_mgr.cpp
+@@ -444,6 +444,21 @@ static void tune_quota(const std::string& blk_device, const FstabEntry& entry,
+         return;
+     }
+ 
++    // There is no relation between quotas and encryption disabled, it's just that encryption
++    // being disabled shows that the device is pretty old, so quotas might be broken on it
++    if (!entry.fs_mgr_flags.file_encryption) {
++        LINFO << "Disabling quotas on legacy devices with encryption disabled";
++        want_quota = false;
++    }
++
++    struct utsname uts;
++    unsigned int major, minor;
++
++    if ((uname(&uts) == 0) && (sscanf(uts.release, "%u.%u", &major, &minor) == 2)) {
++        if (major < 4) want_projid = false;
++        if (major == 4 && minor < 9) want_projid = false;
++    }
++
+     if (!tune2fs_available()) {
+         LERROR << "Unable to " << (want_quota ? "enable" : "disable") << " quotas on " << blk_device
+                << " because " TUNE2FS_BIN " is missing";
+-- 
+2.55.0
+

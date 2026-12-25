@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 02:15:10 +0100
+Subject: [PATCH 06/10] Aperture: Record 30 frames per second by default
+
+The first supported frame rate was used, the lowest one: 24 on cameras that
+have it.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: I46a1dbfacac8b1478f4f3f2b178e706896cd7e1d
+---
+ .../org/lineageos/aperture/models/VideoQualityInfo.kt    | 9 ++++++++-
+ .../org/lineageos/aperture/viewmodels/CameraViewModel.kt | 4 ++--
+ 2 files changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/app/src/main/java/org/lineageos/aperture/models/VideoQualityInfo.kt b/app/src/main/java/org/lineageos/aperture/models/VideoQualityInfo.kt
+index 86d85c8..4f125b9 100644
+--- a/app/src/main/java/org/lineageos/aperture/models/VideoQualityInfo.kt
++++ b/app/src/main/java/org/lineageos/aperture/models/VideoQualityInfo.kt
+@@ -17,4 +17,11 @@ data class VideoQualityInfo(
+     val quality: Quality,
+     val supportedFrameRates: Set<FrameRate>,
+     val supportedDynamicRanges: Set<VideoDynamicRange>,
+-)
++) {
++    /**
++     * The [FrameRate] to use as long as the user hasn't chosen one: 30 frames per second if the
++     * camera has it, otherwise the lowest one.
++     */
++    val defaultFrameRate = supportedFrameRates.find { it == FrameRate.FPS_30 }
++        ?: supportedFrameRates.minByOrNull { it.value }
++}
+diff --git a/app/src/main/java/org/lineageos/aperture/viewmodels/CameraViewModel.kt b/app/src/main/java/org/lineageos/aperture/viewmodels/CameraViewModel.kt
+index 5ec5a61..6e29648 100644
+--- a/app/src/main/java/org/lineageos/aperture/viewmodels/CameraViewModel.kt
++++ b/app/src/main/java/org/lineageos/aperture/viewmodels/CameraViewModel.kt
+@@ -1469,7 +1469,7 @@ class CameraViewModel(application: Application) : ApertureViewModel(application)
+ 
+             val videoFrameRate = cameraConfiguration.videoFrameRate.takeIf {
+                 videoQualityInfo.supportedFrameRates.contains(it)
+-            } ?: videoQualityInfo.supportedFrameRates.firstOrNull()
++            } ?: videoQualityInfo.defaultFrameRate
+ 
+             val videoDynamicRange = cameraConfiguration.videoDynamicRange.takeIf {
+                 videoQualityInfo.supportedDynamicRanges.contains(it)
+@@ -1738,7 +1738,7 @@ class CameraViewModel(application: Application) : ApertureViewModel(application)
+ 
+             val videoFrameRate = preferencesRepository.videoFrameRate.value.takeIf {
+                 videoQualityInfo.supportedFrameRates.contains(it)
+-            } ?: videoQualityInfo.supportedFrameRates.firstOrNull()
++            } ?: videoQualityInfo.defaultFrameRate
+ 
+             val videoDynamicRange = preferencesRepository.videoDynamicRange.value.takeIf {
+                 videoQualityInfo.supportedDynamicRanges.contains(it)
+-- 
+2.55.0
+

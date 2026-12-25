@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 21:09:11 +0100
+Subject: [PATCH 15/15] arm: use libc's memory routines in every library, not
+ Rust's
+
+The compiler calls __aeabi_memcpy(), __aeabi_memmove(), __aeabi_memset()
+and __aeabi_memclr() on 32-bit ARM. A library without Rust code gets them
+from the compiler's runtime library, which jumps to libc. As soon as some
+Rust code is linked in, the linker finds the ones of Rust's
+compiler_builtins first, plain loops that copy four bytes at a time.
+
+That happened to 119 libraries and programs of this ROM, among them
+libhwui, libandroid_runtime, libinput, libinputflinger, libminikin,
+libaudioclient, libbluetooth_jni, libartbase, libmp4extractor,
+libnetd_resolv and init. Times on a Krait 400 at 2.5 GHz, libc / Rust:
+
+  copy 64 bytes            12 /  40 ns
+  copy 256 bytes           16 /  69 ns, source not aligned 16 / 155 ns
+  copy 4096 bytes         180 / 838 ns, source not aligned 197 / 2086 ns
+  clear 1024 bytes         43 / 228 ns
+
+Define these names in crtbegin_so.o and crtbegin_dynamic.o, which are
+linked first into every library and program. They are hidden and jump to
+memcpy(), memmove() and memset() in libc.so, so everything uses the
+routines made for the CPU at hand again. Static programs keep the ones of
+libc.a.
+
+Recording a video through the camera2 legacy layer, which copies the
+pictures in libandroid_runtime: 1127 -> 329 million cycles for that in 3
+seconds. Scrolling: no difference, copies are only 1 % of it.
+
+The names are weak: libcompiler_rt.so contains the whole runtime library of the
+compiler, with its own versions of them.
+
+Change-Id: Id78cee398dbe12bad53746b841864dbc5a0b3f8f
+(cherry picked from commit d15eca73904c24af7195d0fbb3115ccff1f90ad1)
+---
+ libc/arch-common/bionic/aeabi_mem.h   | 59 +++++++++++++++++++++++++++
+ libc/arch-common/bionic/crtbegin.c    |  4 ++
+ libc/arch-common/bionic/crtbegin_so.c |  1 +
+ 3 files changed, 64 insertions(+)
+ create mode 100644 libc/arch-common/bionic/aeabi_mem.h
+
+diff --git a/libc/arch-common/bionic/aeabi_mem.h b/libc/arch-common/bionic/aeabi_mem.h
+new file mode 100644
+index 000000000..2e128b12b
+--- /dev/null
++++ b/libc/arch-common/bionic/aeabi_mem.h
+@@ -0,0 +1,59 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/*
++ * The ARM names of the memory routines, for 32-bit ARM.
++ *
++ * The compiler doesn't call memcpy(), memmove() and memset() here but __aeabi_memcpy() and so on. The
++ * linker takes the first definition it finds. That used to be the compiler's runtime library, which
++ * jumps to libc. But a library or program with some Rust code in it finds the ones of Rust's
++ * compiler_builtins first, and those are plain loops that copy four bytes at a time. On a Krait 400
++ * they need 3 to 5 times as long as libc's routines from 48 bytes on, and up to 11 times if source and
++ * target aren't aligned to each other. libhwui, libandroid_runtime, libinput, libaudioclient,
++ * libbluetooth_jni and more than a hundred others were affected.
++ *
++ * This file is part of the object that is linked first into every shared library and program, so
++ * these definitions win, and everything ends up in libc's routines for the CPU at hand. They are
++ * hidden: each library has its own, nothing is exported. And they are weak, because libcompiler_rt.so
++ * contains the whole runtime library of the compiler, with the same names.
++ */
++#if defined(__arm__)
++
++#define AEABI_NAME(name)     \
++  ".weak " #name "\n"        \
++  ".hidden " #name "\n"      \
++  ".type " #name ", %function\n" \
++  #name ":\n"
++
++__asm__(
++    ".pushsection .text.__aeabi_mem, \"ax\", %progbits\n"
++    ".syntax unified\n"
++    ".arm\n"
++    ".p2align 2\n"
++
++    /* void __aeabi_memcpy(void* dst, const void* src, size_t n); 4 and 8: both aligned to that */
++    AEABI_NAME(__aeabi_memcpy) AEABI_NAME(__aeabi_memcpy4) AEABI_NAME(__aeabi_memcpy8)
++    "  b memcpy\n"
++
++    /* void __aeabi_memmove(void* dst, const void* src, size_t n); */
++    AEABI_NAME(__aeabi_memmove) AEABI_NAME(__aeabi_memmove4) AEABI_NAME(__aeabi_memmove8)
++    "  b memmove\n"
++
++    /* void __aeabi_memclr(void* dst, size_t n); falls through to __aeabi_memset(dst, n, 0) */
++    AEABI_NAME(__aeabi_memclr) AEABI_NAME(__aeabi_memclr4) AEABI_NAME(__aeabi_memclr8)
++    "  mov r2, #0\n"
++
++    /* void __aeabi_memset(void* dst, size_t n, int c); size and value are swapped compared to memset() */
++    AEABI_NAME(__aeabi_memset) AEABI_NAME(__aeabi_memset4) AEABI_NAME(__aeabi_memset8)
++    "  mov r3, r1\n"
++    "  mov r1, r2\n"
++    "  mov r2, r3\n"
++    "  b memset\n"
++    ".popsection\n");
++
++#undef AEABI_NAME
++
++#endif
+\ No newline at end of file
+diff --git a/libc/arch-common/bionic/crtbegin.c b/libc/arch-common/bionic/crtbegin.c
+index f5c843ca1..f8553d5df 100644
+--- a/libc/arch-common/bionic/crtbegin.c
++++ b/libc/arch-common/bionic/crtbegin.c
+@@ -127,5 +127,9 @@ asm("  .section .tdata,\"awT\",@progbits\n"
+ #endif
+ 
+ #include "__dso_handle.h"
++#if !defined(CRTBEGIN_STATIC)
++/* A static program has the ones of libc.a. */
++#include "aeabi_mem.h"
++#endif
+ #include "atexit.h"
+ #include "pthread_atfork.h"
+diff --git a/libc/arch-common/bionic/crtbegin_so.c b/libc/arch-common/bionic/crtbegin_so.c
+index 2f3b11890..b5ece45d2 100644
+--- a/libc/arch-common/bionic/crtbegin_so.c
++++ b/libc/arch-common/bionic/crtbegin_so.c
+@@ -70,6 +70,7 @@ static void __on_dlclose_late(void) {
+ # include "__dso_handle.h"
+ #else
+ # include "__dso_handle_so.h"
++# include "aeabi_mem.h"
+ # include "atexit.h"
+ #endif
+ #include "pthread_atfork.h"
+-- 
+2.55.0
+

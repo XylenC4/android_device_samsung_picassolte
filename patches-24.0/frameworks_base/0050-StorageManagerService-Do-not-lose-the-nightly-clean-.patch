@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 10:27:01 +0100
+Subject: [PATCH 50/77] StorageManagerService: Do not lose the nightly clean-up
+ of f2fs
+
+Google switches on the "smart" storage maintenance (smart_idle_maint_enabled)
+with its remote flags. It takes over the cleaning of f2fs from the nightly
+maintenance, but only cleans if the storage tells how worn it is. Old eMMC
+chips and kernels don't, so nothing cleaned at all any more. Stay with the
+nightly maintenance then.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: I648b8a36f7ec374929420d49baa902446c444c9b
+---
+ .../java/com/android/server/StorageManagerService.java    | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/services/core/java/com/android/server/StorageManagerService.java b/services/core/java/com/android/server/StorageManagerService.java
+index c7d9893a3..7d81d47ac 100644
+--- a/services/core/java/com/android/server/StorageManagerService.java
++++ b/services/core/java/com/android/server/StorageManagerService.java
+@@ -2877,6 +2877,13 @@ class StorageManagerService extends IStorageManager.Stub
+             mTargetDirtyRatio = DeviceConfig.getInt(DeviceConfig.NAMESPACE_STORAGE_NATIVE_BOOT,
+                 "target_dirty_ratio", DEFAULT_TARGET_DIRTY_RATIO);
+ 
++            // The smart way only cleans if the storage tells how worn it is, see
++            // runSmartIdleMaint(). Old chips and kernels don't, and nothing would clean at all
++            // then, so stay with the traditional way.
++            if (!refreshLifetimeConstraint() && !mPassedLifetimeThresh) {
++                return false;
++            }
++
+             // If we use the smart idle maintenance, we need to turn off GC in the traditional idle
+             // maintenance to avoid the conflict
+             mNeedGC = false;
+@@ -2887,7 +2894,6 @@ class StorageManagerService extends IStorageManager.Stub
+             } catch (Exception e) {
+                 Slog.wtf(TAG, e);
+             }
+-            refreshLifetimeConstraint();
+         }
+         return smartIdleMaintEnabled;
+     }
+-- 
+2.55.0
+

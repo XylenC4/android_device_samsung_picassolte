@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: eirikr <151315375+Oichkatzelesfrettschen@users.noreply.github.com>
+Date: Fri, 2 Oct 2026 22:40:42 -0700
+Subject: [PATCH 16/77] fix(camera): select Android priorities for legacy
+ render threads
+
+HandlerThread expects Process priorities, while the legacy helper supplies Java Thread.MAX_PRIORITY and runs request and GL threads at nice 10. Use normal request priority and urgent display priority for the GL producer. The strict five-class Java replay passes with zero diagnostics; loaded hardware acceptance remains a separate gate.
+
+Assisted-by: Codex CLI (gpt-6.1-sol)
+(cherry picked from commit 2fb929bbab512078bb8bcfa282e223364a7909a0)
+(cherry picked from commit 7a0f321afa2ca9a552ff15fe08ca80a88133a4c7)
+---
+ .../android/hardware/camera2/legacy/GLThreadManager.java   | 4 +++-
+ .../hardware/camera2/legacy/RequestHandlerThread.java      | 7 ++++++-
+ 2 files changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/core/java/android/hardware/camera2/legacy/GLThreadManager.java b/core/java/android/hardware/camera2/legacy/GLThreadManager.java
+index c31e23b95..277995062 100644
+--- a/core/java/android/hardware/camera2/legacy/GLThreadManager.java
++++ b/core/java/android/hardware/camera2/legacy/GLThreadManager.java
+@@ -21,6 +21,7 @@ import android.hardware.camera2.impl.CameraDeviceImpl;
+ import android.os.ConditionVariable;
+ import android.os.Handler;
+ import android.os.Message;
++import android.os.Process;
+ import android.util.Log;
+ import android.util.Pair;
+ import android.util.Size;
+@@ -152,7 +153,8 @@ public class GLThreadManager {
+     public GLThreadManager(int cameraId, int facing, CameraDeviceState state) {
+         mTextureRenderer = new SurfaceTextureRenderer(facing);
+         TAG = String.format("CameraDeviceGLThread-%d", cameraId);
+-        mGLHandlerThread = new RequestHandlerThread(TAG, mGLHandlerCb);
++        mGLHandlerThread = new RequestHandlerThread(TAG, Process.THREAD_PRIORITY_URGENT_DISPLAY,
++                mGLHandlerCb);
+         mDeviceState = state;
+     }
+ 
+diff --git a/core/java/android/hardware/camera2/legacy/RequestHandlerThread.java b/core/java/android/hardware/camera2/legacy/RequestHandlerThread.java
+index e19ebf2d6..f4354b27f 100644
+--- a/core/java/android/hardware/camera2/legacy/RequestHandlerThread.java
++++ b/core/java/android/hardware/camera2/legacy/RequestHandlerThread.java
+@@ -21,6 +21,7 @@ import android.os.Handler;
+ import android.os.HandlerThread;
+ import android.os.Looper;
+ import android.os.MessageQueue;
++import android.os.Process;
+ 
+ public class RequestHandlerThread extends HandlerThread {
+ 
+@@ -38,7 +39,11 @@ public class RequestHandlerThread extends HandlerThread {
+     private volatile Handler mHandler;
+ 
+     public RequestHandlerThread(String name, Handler.Callback callback) {
+-        super(name, Thread.MAX_PRIORITY);
++        this(name, Process.THREAD_PRIORITY_DEFAULT, callback);
++    }
++
++    public RequestHandlerThread(String name, int priority, Handler.Callback callback) {
++        super(name, priority);
+         mCallback = callback;
+     }
+ 
+-- 
+2.55.0
+

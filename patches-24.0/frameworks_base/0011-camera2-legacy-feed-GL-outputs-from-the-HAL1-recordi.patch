@@ -1,0 +1,555 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: eirikr <151315375+Oichkatzelesfrettschen@users.noreply.github.com>
+Date: Mon, 28 Sep 2026 21:29:06 -0700
+Subject: [PATCH 11/77] camera2 legacy: feed GL outputs from the HAL1 recording
+ stream in video-mode 2
+
+Under the HTC video-mode 2 the HAL delivers 60 fps only on its recording
+stream and runs preview at half rate, so outputs drawn by the GL path, such
+as a CameraX surface processor, receive 30 fps. With no video encoder output,
+the renderer now owns a second input SurfaceTexture that the existing
+recording-stream bridge fills while video-mode 2 is applied; recording frames
+become the draw source, preview frames only release their buffers, and a
+recording frame with no queued request draws into the last paired targets
+for up to 100 ms, so outputs take the recording rate while results follow
+the request thread. For a texture consumer, msm8974 gralloc allocates the
+bridge's YCbCr_420_888 as YCrCb_420_SP, the preview stream's own format.
+javac -Xlint:all over the three files reports only the base files'
+deprecation warnings.
+
+Assisted-by: Claude Code (claude-opus-5-5)
+(cherry picked from commit 9b36e8121b0a2ce0f65612ece819fd6f03d0e21d)
+(cherry picked from commit 1997dc76f76a9568ea4494e532b6ae3a50162495)
+---
+ .../camera2/legacy/GLThreadManager.java       |  42 ++++-
+ .../camera2/legacy/RequestThreadManager.java  | 115 +++++++++++++
+ .../legacy/SurfaceTextureRenderer.java        | 152 ++++++++++++++----
+ 3 files changed, 276 insertions(+), 33 deletions(-)
+
+diff --git a/core/java/android/hardware/camera2/legacy/GLThreadManager.java b/core/java/android/hardware/camera2/legacy/GLThreadManager.java
+index 23f665539..4210d6d3c 100644
+--- a/core/java/android/hardware/camera2/legacy/GLThreadManager.java
++++ b/core/java/android/hardware/camera2/legacy/GLThreadManager.java
+@@ -43,6 +43,8 @@ public class GLThreadManager {
+     private static final int MSG_CLEANUP = 3;
+     private static final int MSG_DROP_FRAMES = 4;
+     private static final int MSG_ALLOW_FRAMES = 5;
++    private static final int MSG_NEW_RECORD_FRAME = 6;
++    private static final int MSG_SET_RECORD_SOURCE = 7;
+ 
+     private CaptureCollector mCaptureCollector;
+ 
+@@ -93,6 +95,7 @@ public class GLThreadManager {
+                         mConfigured = true;
+                         break;
+                     case MSG_NEW_FRAME:
++                    case MSG_NEW_RECORD_FRAME:
+                         if (mDroppingFrames) {
+                             Log.w(TAG, "Ignoring frame.");
+                             break;
+@@ -103,7 +106,11 @@ public class GLThreadManager {
+                         if (!mConfigured) {
+                             Log.e(TAG, "Dropping frame, EGL context not configured!");
+                         }
+-                        mTextureRenderer.drawIntoSurfaces(mCaptureCollector);
++                        mTextureRenderer.drawIntoSurfaces(mCaptureCollector,
++                                msg.what == MSG_NEW_RECORD_FRAME);
++                        break;
++                    case MSG_SET_RECORD_SOURCE:
++                        mTextureRenderer.setRecordSource(msg.arg1 != 0);
+                         break;
+                     case MSG_CLEANUP:
+                         mTextureRenderer.cleanupEGLContext();
+@@ -201,6 +208,39 @@ public class GLThreadManager {
+         }
+     }
+ 
++    /**
++     * Queue a draw of the next recording stream frame, as {@link #queueNewFrame()} does for
++     * preview frames; at most one is queued at a time.
++     */
++    public void queueNewRecordFrame() {
++        Handler handler = mGLHandlerThread.getHandler();
++        if (!handler.hasMessages(MSG_NEW_RECORD_FRAME)) {
++            handler.sendMessage(handler.obtainMessage(MSG_NEW_RECORD_FRAME));
++        } else {
++            Log.e(TAG, "GLThread dropping recording frame.  Not consuming frames quickly enough!");
++        }
++    }
++
++    /**
++     * Make the recording stream texture ({@code true}) or the preview texture ({@code false})
++     * the source of output frames, in order with queued frames.
++     */
++    public void setRecordSource(boolean record) {
++        Handler handler = mGLHandlerThread.getHandler();
++        handler.sendMessage(handler.obtainMessage(MSG_SET_RECORD_SOURCE, record ? 1 : 0,
++                /*arg2*/0));
++    }
++
++    /**
++     * Get the recording stream input texture of the current configuration.
++     *
++     * @return an {@link android.graphics.SurfaceTexture}, or {@code null} before the first
++     *         configuration.
++     */
++    public SurfaceTexture getCurrentRecordSurfaceTexture() {
++        return mTextureRenderer.getRecordSurfaceTexture();
++    }
++
+     /**
+      * Configure the GL renderer for the given set of output surfaces, and block until
+      * this configuration has been applied.
+diff --git a/core/java/android/hardware/camera2/legacy/RequestThreadManager.java b/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
+index 4e76a9e98..1748ac9ad 100644
+--- a/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
++++ b/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
+@@ -133,6 +133,17 @@ public class RequestThreadManager {
+     private Size mRecordOutputSize;
+     private boolean mRecordStreamRunning = false;
+ 
++    /*
++     * With no encoder output, video-mode 2 feeds the GL renderer's second input texture from
++     * the recording stream, so GL outputs (a CameraX surface processor, a preview) receive the
++     * recording rate. The texture's default buffer size is the video size, which drawFrame
++     * reads as the intermediate size when it letterboxes.
++     */
++    private SurfaceTexture mRecordTexture;
++    private Surface mRecordTextureSurface;
++    private Size mGlRecordSize;
++    private boolean mGlRecordStreamRunning = false;
++
+     /**
+      * Container object for Configure messages.
+      */
+@@ -294,6 +305,14 @@ public class RequestThreadManager {
+                 }
+             };
+ 
++    private final SurfaceTexture.OnFrameAvailableListener mRecordFrameCallback =
++            new SurfaceTexture.OnFrameAvailableListener() {
++                @Override
++                public void onFrameAvailable(SurfaceTexture surfaceTexture) {
++                    mGLThreadManager.queueNewRecordFrame();
++                }
++            };
++
+     private void stopPreview() {
+         if (VERBOSE) {
+             Log.v(TAG, "stopPreview - preview running? " + mPreviewRunning);
+@@ -408,7 +427,77 @@ public class RequestThreadManager {
+         }
+     }
+ 
++    /**
++     * Start the GL recording stream when the applied parameters select video-mode 2 and no
++     * encoder output takes the recording stream, and stop it when a repeating request leaves
++     * video-mode 2.
++     */
++    private void updateGlRecordStream(RequestHolder holder, boolean repeating) {
++        if (mRecordOutput != null || mRecordTextureSurface == null) {
++            return;
++        }
++        boolean active = LegacyRequestMapper.isHtcVideo60Active(mParams);
++        if (active && !mGlRecordStreamRunning) {
++            try {
++                LegacyCameraDevice.startRecordingStream(mCamera, mRecordTextureSurface,
++                        mGlRecordSize.getWidth(), mGlRecordSize.getHeight());
++                mGlRecordStreamRunning = true;
++                mGLThreadManager.setRecordSource(true);
++                Log.i(TAG, "Recording stream feeds the GL outputs at " + mGlRecordSize);
++            } catch (LegacyExceptionUtils.BufferQueueAbandonedException e) {
++                Log.w(TAG, "Recording texture abandoned, GL outputs stay on preview", e);
++            }
++        } else if (!active && mGlRecordStreamRunning && repeating) {
++            stopGlRecordStream();
++        }
++    }
++
++    private void stopGlRecordStream() {
++        if (!mGlRecordStreamRunning) {
++            return;
++        }
++        mGlRecordStreamRunning = false;
++        if (mGLThreadManager != null) {
++            mGLThreadManager.setRecordSource(false);
++        }
++        try {
++            LegacyCameraDevice.stopRecordingStream(mCamera, mRecordTextureSurface);
++        } catch (LegacyExceptionUtils.BufferQueueAbandonedException e) {
++            Log.w(TAG, "Recording texture abandoned while stopping the recording stream", e);
++        }
++    }
++
++    /**
++     * Returns the supported video size for the GL recording stream: {@code intermediate} when
++     * the HAL lists it, otherwise the smallest listed size of its aspect ratio that covers it,
++     * or {@code null} when none does.
++     */
++    private static Size chooseGlRecordSize(Camera.Parameters params, Size intermediate) {
++        List<Camera.Size> videoSizes = params.getSupportedVideoSizes();
++        if (videoSizes == null) {
++            videoSizes = params.getSupportedPreviewSizes();
++        }
++        if (videoSizes == null) {
++            return null;
++        }
++        long minArea = intermediate.getWidth() * (long) intermediate.getHeight();
++        Size best = null;
++        for (Camera.Size v : videoSizes) {
++            Size size = new Size(v.width, v.height);
++            if (size.equals(intermediate)) {
++                return size;
++            }
++            long area = v.width * (long) v.height;
++            if (area >= minArea && checkAspectRatiosMatch(size, intermediate)
++                    && (best == null || area < best.getWidth() * (long) best.getHeight())) {
++                best = size;
++            }
++        }
++        return best;
++    }
++
+     private void stopRecordStream() {
++        stopGlRecordStream();
+         if (!mRecordStreamRunning) {
+             return;
+         }
+@@ -466,6 +555,12 @@ public class RequestThreadManager {
+         mPreviewTexture = null;
+         mRecordOutput = null;
+         mRecordOutputSize = null;
++        if (mRecordTextureSurface != null) {
++            mRecordTextureSurface.release();
++        }
++        mRecordTextureSurface = null;
++        mRecordTexture = null;
++        mGlRecordSize = null;
+ 
+         List<Size> previewOutputSizes = new ArrayList<>();
+         List<Size> callbackOutputSizes = new ArrayList<>();
+@@ -600,6 +695,15 @@ public class RequestThreadManager {
+             mParams.setPreviewSize(mIntermediateBufferSize.getWidth(),
+                     mIntermediateBufferSize.getHeight());
+ 
++            if (mRecordOutput == null && facing == CameraCharacteristics.LENS_FACING_BACK
++                    && SystemProperties.getBoolean(RECORD_STREAM_PROPERTY, true)) {
++                mGlRecordSize = chooseGlRecordSize(mParams, mIntermediateBufferSize);
++                if (mGlRecordSize != null) {
++                    mParams.set("video-size", mGlRecordSize.getWidth() + "x"
++                            + mGlRecordSize.getHeight());
++                }
++            }
++
+             if (DEBUG) {
+                 Log.d(TAG, "Intermediate buffer selected with dimens: " +
+                         bestPreviewDimen.toString());
+@@ -648,6 +752,13 @@ public class RequestThreadManager {
+         if (mPreviewTexture != null) {
+             mPreviewTexture.setOnFrameAvailableListener(mPreviewCallback);
+         }
++        mRecordTexture = mGLThreadManager.getCurrentRecordSurfaceTexture();
++        if (mRecordTexture != null && mGlRecordSize != null) {
++            mRecordTexture.setDefaultBufferSize(mGlRecordSize.getWidth(),
++                    mGlRecordSize.getHeight());
++            mRecordTexture.setOnFrameAvailableListener(mRecordFrameCallback);
++            mRecordTextureSurface = new Surface(mRecordTexture);
++        }
+ 
+         try {
+             mCamera.setParameters(mParams);
+@@ -970,8 +1081,12 @@ public class RequestThreadManager {
+                                     mCamera.setParameters(deferredVideoModeParams);
+                                 }
+                                 updateRecordStream(holder, burstHolder.isRepeating());
++                                updateGlRecordStream(holder, burstHolder.isRepeating());
+                             }
+                             if (holder.hasJpegTargets()) {
++                                // A still stops HAL1 preview; the next repeating preview
++                                // request restarts the GL recording stream.
++                                stopGlRecordStream();
+                                 while(!mCaptureCollector.waitForPreviewsEmpty(PREVIEW_FRAME_TIMEOUT,
+                                         TimeUnit.MILLISECONDS)) {
+                                     // Fail preview requests until the queue is empty.
+diff --git a/core/java/android/hardware/camera2/legacy/SurfaceTextureRenderer.java b/core/java/android/hardware/camera2/legacy/SurfaceTextureRenderer.java
+index 297eccbc9..125409782 100644
+--- a/core/java/android/hardware/camera2/legacy/SurfaceTextureRenderer.java
++++ b/core/java/android/hardware/camera2/legacy/SurfaceTextureRenderer.java
+@@ -78,6 +78,22 @@ public class SurfaceTextureRenderer {
+ 
+     // Hold this to avoid GC
+     private volatile SurfaceTexture mSurfaceTexture;
++    /*
++     * Second input texture, fed by the HAL1 recording stream. While it is the frame source,
++     * preview frames only release their buffers, and each recording frame draws the outputs:
++     * paired with the next queued request when one is waiting, otherwise into the targets of
++     * the last paired request without completing a request.
++     */
++    private volatile SurfaceTexture mRecordSurfaceTexture;
++    private boolean mRecordSource = false;
++    private List<Long> mLastTargetSurfaceIds = new ArrayList<>();
++    private long mLastPairedTimestamp = 0;
++    /*
++     * An unpaired recording frame draws only within this interval after the last paired one,
++     * which spans the gap between requests of a repeating burst and ends the draws once the
++     * client stops submitting requests.
++     */
++    private static final long UNPAIRED_DRAW_WINDOW_NS = 100000000L; // 100 ms
+ 
+     private static final int FLOAT_SIZE_BYTES = 4;
+     private static final int TRIANGLE_VERTICES_DATA_STRIDE_BYTES = 5 * FLOAT_SIZE_BYTES;
+@@ -163,6 +179,7 @@ public class SurfaceTextureRenderer {
+ 
+     private int mProgram;
+     private int mTextureID = 0;
++    private int mRecordTextureID = 0;
+     private int muMVPMatrixHandle;
+     private int muSTMatrixHandle;
+     private int maPositionHandle;
+@@ -243,8 +260,8 @@ public class SurfaceTextureRenderer {
+         return program;
+     }
+ 
+-    private void drawFrame(SurfaceTexture st, int width, int height, int flipType)
+-            throws LegacyExceptionUtils.BufferQueueAbandonedException {
++    private void drawFrame(SurfaceTexture st, int textureId, int width, int height,
++            int flipType) throws LegacyExceptionUtils.BufferQueueAbandonedException {
+         checkGlError("onDrawFrame start");
+         st.getTransformMatrix(mSTMatrix);
+ 
+@@ -301,7 +318,7 @@ public class SurfaceTextureRenderer {
+         checkGlError("glUseProgram");
+ 
+         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, mTextureID);
++        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId);
+ 
+         FloatBuffer triangleVertices;
+         switch(flipType) {
+@@ -373,22 +390,25 @@ public class SurfaceTextureRenderer {
+             throw new IllegalStateException("Could not get attrib location for uSTMatrix");
+         }
+ 
+-        int[] textures = new int[1];
+-        GLES20.glGenTextures(/*n*/ 1, textures, /*offset*/ 0);
++        int[] textures = new int[2];
++        GLES20.glGenTextures(/*n*/ 2, textures, /*offset*/ 0);
+ 
+         mTextureID = textures[0];
+-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, mTextureID);
+-        checkGlError("glBindTexture mTextureID");
+-
+-        GLES20.glTexParameterf(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER,
+-                GLES20.GL_NEAREST);
+-        GLES20.glTexParameterf(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER,
+-                GLES20.GL_LINEAR);
+-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S,
+-                GLES20.GL_CLAMP_TO_EDGE);
+-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T,
+-                GLES20.GL_CLAMP_TO_EDGE);
+-        checkGlError("glTexParameter");
++        mRecordTextureID = textures[1];
++        for (int texture : textures) {
++            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture);
++            checkGlError("glBindTexture");
++
++            GLES20.glTexParameterf(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
++                    GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST);
++            GLES20.glTexParameterf(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
++                    GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
++            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S,
++                    GLES20.GL_CLAMP_TO_EDGE);
++            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T,
++                    GLES20.GL_CLAMP_TO_EDGE);
++            checkGlError("glTexParameter");
++        }
+     }
+ 
+     private int getTextureId() {
+@@ -410,6 +430,12 @@ public class SurfaceTextureRenderer {
+             mSurfaceTexture.release();
+         }
+         mSurfaceTexture = null;
++        if (mRecordSurfaceTexture != null) {
++            mRecordSurfaceTexture.release();
++        }
++        mRecordSurfaceTexture = null;
++        mRecordSource = false;
++        mLastTargetSurfaceIds = new ArrayList<>();
+     }
+ 
+     private void configureEGLContext() {
+@@ -609,6 +635,26 @@ public class SurfaceTextureRenderer {
+         return mSurfaceTexture;
+     }
+ 
++    /**
++     * Return the second input texture, which the HAL1 recording stream feeds while it is the
++     * frame source.
++     *
++     * @return a {@link SurfaceTexture}, or {@code null} before the first configuration.
++     */
++    public SurfaceTexture getRecordSurfaceTexture() {
++        return mRecordSurfaceTexture;
++    }
++
++    /**
++     * Select the texture whose frames draw the outputs: the recording stream texture when
++     * {@code record} is true, the preview texture otherwise.
++     */
++    public void setRecordSource(boolean record) {
++        mRecordSource = record;
++        mLastTargetSurfaceIds = new ArrayList<>();
++        mLastPairedTimestamp = 0;
++    }
++
+     /**
+      * Set a collection of output {@link Surface}s that can be drawn to.
+      *
+@@ -666,14 +712,24 @@ public class SurfaceTextureRenderer {
+ 
+         initializeGLState();
+         mSurfaceTexture = new SurfaceTexture(getTextureId());
++        mRecordSurfaceTexture = new SurfaceTexture(mRecordTextureID);
+ 
+     }
+ 
+     /**
+-     * Draw the current buffer in the {@link SurfaceTexture} returned from
+-     * {@link #getSurfaceTexture()} into the set of target {@link Surface}s
+-     * in the next request from the given {@link CaptureCollector}, or drop
+-     * the frame if none is available.
++     * Draw the current buffer of the frame source into the set of target {@link Surface}s
++     * in the next request from the given {@link CaptureCollector}, or drop the frame if none
++     * is available.
++     *
++     * <p>
++     * The frame source is the preview texture returned from {@link #getSurfaceTexture()},
++     * or, after {@code setRecordSource(true)}, the recording stream texture returned from
++     * {@link #getRecordSurfaceTexture()}. A frame from the texture that is not the source only
++     * releases its buffer. A recording frame that finds no queued request draws into the
++     * targets of the last paired request with its own timestamp and completes no request, so
++     * outputs receive every recording frame while results follow the request rate; that draw
++     * stops {@code UNPAIRED_DRAW_WINDOW_NS} after the last paired frame.
++     * </p>
+      *
+      * <p>
+      * Any {@link Surface}s targeted must be a subset of the {@link Surface}s
+@@ -681,8 +737,9 @@ public class SurfaceTextureRenderer {
+      * </p>
+      *
+      * @param targetCollector the surfaces to draw to.
++     * @param recordFrame whether the frame arrived on the recording stream texture.
+      */
+-    public void drawIntoSurfaces(CaptureCollector targetCollector) {
++    public void drawIntoSurfaces(CaptureCollector targetCollector, boolean recordFrame) {
+         if ((mSurfaces == null || mSurfaces.size() == 0)
+                 && (mConversionSurfaces == null || mConversionSurfaces.size() == 0)) {
+             return;
+@@ -690,14 +747,27 @@ public class SurfaceTextureRenderer {
+ 
+         checkGlError("before updateTexImage");
+ 
+-        mSurfaceTexture.updateTexImage();
++        SurfaceTexture st = recordFrame ? mRecordSurfaceTexture : mSurfaceTexture;
++        if (st == null) {
++            return;
++        }
++        st.updateTexImage();
++        if (recordFrame != mRecordSource) {
++            return;
++        }
++        int textureId = recordFrame ? mRecordTextureID : mTextureID;
+ 
+-        long timestamp = mSurfaceTexture.getTimestamp();
++        long timestamp = st.getTimestamp();
+ 
+         Pair<RequestHolder, Long> captureHolder = targetCollector.previewCaptured(timestamp);
+ 
+         // No preview request queued, drop frame.
+         if (captureHolder == null) {
++            if (recordFrame && !mLastTargetSurfaceIds.isEmpty()
++                    && timestamp - mLastPairedTimestamp < UNPAIRED_DRAW_WINDOW_NS) {
++                drawTargets(st, textureId, mLastTargetSurfaceIds, timestamp, /*request*/null);
++                return;
++            }
+             if (DEBUG) {
+                 Log.d(TAG, "Dropping preview frame.");
+             }
+@@ -716,6 +786,22 @@ public class SurfaceTextureRenderer {
+             request.setOutputAbandoned();
+         }
+ 
++        drawTargets(st, textureId, targetSurfaceIds, captureHolder.second, request);
++        if (recordFrame) {
++            mLastTargetSurfaceIds = targetSurfaceIds;
++            mLastPairedTimestamp = timestamp;
++        }
++        targetCollector.previewProduced();
++
++    }
++
++    /**
++     * Draw the current buffer of {@code st} into each configured output in
++     * {@code targetSurfaceIds}, stamped with {@code timestamp}. An abandoned output marks
++     * {@code request} when there is one.
++     */
++    private void drawTargets(SurfaceTexture st, int textureId, List<Long> targetSurfaceIds,
++            long timestamp, RequestHolder request) {
+         for (EGLSurfaceHolder holder : mSurfaces) {
+             if (LegacyCameraDevice.containsSurfaceId(holder.surface, targetSurfaceIds)) {
+                 try{
+@@ -723,14 +809,16 @@ public class SurfaceTextureRenderer {
+                             holder.height);
+                     makeCurrent(holder.eglSurface);
+ 
+-                    LegacyCameraDevice.setNextTimestamp(holder.surface, captureHolder.second);
+-                    drawFrame(mSurfaceTexture, holder.width, holder.height,
++                    LegacyCameraDevice.setNextTimestamp(holder.surface, timestamp);
++                    drawFrame(st, textureId, holder.width, holder.height,
+                             (mFacing == CameraCharacteristics.LENS_FACING_FRONT) ?
+                                     FLIP_TYPE_HORIZONTAL : FLIP_TYPE_NONE);
+                     swapBuffers(holder.eglSurface);
+                 } catch (LegacyExceptionUtils.BufferQueueAbandonedException e) {
+                     Log.w(TAG, "Surface abandoned, dropping frame. ", e);
+-                    request.setOutputAbandoned();
++                    if (request != null) {
++                        request.setOutputAbandoned();
++                    }
+                 }
+             }
+         }
+@@ -739,7 +827,7 @@ public class SurfaceTextureRenderer {
+                 // glReadPixels reads from the bottom of the buffer, so add an extra vertical flip
+                 try {
+                     makeCurrent(holder.eglSurface);
+-                    drawFrame(mSurfaceTexture, holder.width, holder.height,
++                    drawFrame(st, textureId, holder.width, holder.height,
+                             (mFacing == CameraCharacteristics.LENS_FACING_FRONT) ?
+                                     FLIP_TYPE_BOTH : FLIP_TYPE_VERTICAL);
+                 } catch (LegacyExceptionUtils.BufferQueueAbandonedException e) {
+@@ -755,17 +843,17 @@ public class SurfaceTextureRenderer {
+                     int format = LegacyCameraDevice.detectSurfaceType(holder.surface);
+                     LegacyCameraDevice.setSurfaceDimens(holder.surface, holder.width,
+                             holder.height);
+-                    LegacyCameraDevice.setNextTimestamp(holder.surface, captureHolder.second);
++                    LegacyCameraDevice.setNextTimestamp(holder.surface, timestamp);
+                     LegacyCameraDevice.produceFrame(holder.surface, mPBufferPixels.array(),
+                             holder.width, holder.height, format);
+                 } catch (LegacyExceptionUtils.BufferQueueAbandonedException e) {
+                     Log.w(TAG, "Surface abandoned, dropping frame. ", e);
+-                    request.setOutputAbandoned();
++                    if (request != null) {
++                        request.setOutputAbandoned();
++                    }
+                 }
+             }
+         }
+-        targetCollector.previewProduced();
+-
+     }
+ 
+     /**
+-- 
+2.55.0
+

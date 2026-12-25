@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 05:46:45 +0100
+Subject: [PATCH 68/77] SystemUI: stronger AOD burn-in protection
+
+AOSP's burn-in drift moves the AOD clock 2-3 px a minute (periods of
+43 min sideways, 271 min up/down, 181 min for the clock size), so a
+night of always-on display keeps the same rows lit for hours. Sweep the
+ranges faster: 13 min sideways, 59 min up/down, 37 min for the size.
+
+The charging/indication text is centred and almost as wide as the
+screen, so a wider sideways range would push its end off the screen:
+burnInCentered() shifts it both ways around its position instead.
+
+Tested with the device's wider ranges (40 dp sideways, 64 dp up/down):
+the AOD clock moved 68 px sideways and 48 px down in 4 minutes, where
+it moved about 4 px a minute before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I2004aa6beffea360e4b80bbf56505f3cbdac6959
+(cherry picked from commit 836875cff769746cedcf37494969278ff97a21d7)
+---
+ .../systemui/doze/util/BurnInHelper.kt        | 10 +++++++---
+ .../domain/interactor/BurnInInteractor.kt     | 19 +++++++++++++++++++
+ .../KeyguardIndicationAreaViewModel.kt        |  3 ++-
+ 3 files changed, 28 insertions(+), 4 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/doze/util/BurnInHelper.kt b/packages/SystemUI/src/com/android/systemui/doze/util/BurnInHelper.kt
+index b1564179e..0b444ef4e 100644
+--- a/packages/SystemUI/src/com/android/systemui/doze/util/BurnInHelper.kt
++++ b/packages/SystemUI/src/com/android/systemui/doze/util/BurnInHelper.kt
+@@ -19,9 +19,13 @@ package com.android.systemui.doze.util
+ import android.util.MathUtils
+ 
+ private const val MILLIS_PER_MINUTES = 1000 * 60f
+-private const val BURN_IN_PREVENTION_PERIOD_Y = 271f
+-private const val BURN_IN_PREVENTION_PERIOD_X = 43f
+-private const val BURN_IN_PREVENTION_PERIOD_SCALE = 181f
++// Periods in minutes. AOSP used 271 (y), 43 (x) and 181 (scale): the AOD then moved about 2-3 px
++// a minute and spent hours on the same rows, so a night of AOD still lit the same pixels for
++// long stretches. These periods sweep the whole range within an hour (x in 13 min, y in 59 min,
++// clock size in 37 min; primes, so the pattern rarely repeats), i.e. one visible step a minute.
++private const val BURN_IN_PREVENTION_PERIOD_Y = 59f
++private const val BURN_IN_PREVENTION_PERIOD_X = 13f
++private const val BURN_IN_PREVENTION_PERIOD_SCALE = 37f
+ private const val BURN_IN_PREVENTION_PERIOD_PROGRESS = 89f
+ 
+ /**
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/BurnInInteractor.kt b/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/BurnInInteractor.kt
+index 59b59af44..c92774e89 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/BurnInInteractor.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/BurnInInteractor.kt
+@@ -77,6 +77,25 @@ constructor(
+             .distinctUntilChanged()
+     }
+ 
++    /**
++     * Like [burnIn], but the x shift goes both ways around the start position (-x/2..+x/2)
++     * instead of 0..x, for centred views that span most of the width (the AOD indication text),
++     * so a wide range can't push their end off the screen.
++     *
++     * @param xDimenResourceId dimen of the full x range
++     * @param yDimenResourceId dimen of the maximum y offset in either direction
++     * @return the burn-in translation and scale, updated at each doze time tick
++     */
++    fun burnInCentered(xDimenResourceId: Int, yDimenResourceId: Int): Flow<BurnInModel> {
++        return burnIn(xDimenResourceId, yDimenResourceId).map {
++            it.copy(
++                translationX =
++                    it.translationX -
++                        context.resources.getDimensionPixelSize(xDimenResourceId) / 2
++            )
++        }
++    }
++
+     /**
+      * Use for max burn-in offsets that are NOT specified in pixels. This flow will recalculate the
+      * max burn-in offset on any configuration changes. If the max burn-in offset is specified in
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/KeyguardIndicationAreaViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/KeyguardIndicationAreaViewModel.kt
+index 7d7640870..61e941383 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/KeyguardIndicationAreaViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/KeyguardIndicationAreaViewModel.kt
+@@ -83,7 +83,8 @@ constructor(
+ 
+     private val burnIn: Flow<BurnInModel> =
+         combine(
+-                burnInInteractor.burnIn(
++                // Centred: the indication text is centred and nearly as wide as the screen.
++                burnInInteractor.burnInCentered(
+                     xDimenResourceId = R.dimen.burn_in_prevention_offset_x,
+                     yDimenResourceId = R.dimen.default_burn_in_prevention_offset,
+                 ),
+-- 
+2.55.0
+

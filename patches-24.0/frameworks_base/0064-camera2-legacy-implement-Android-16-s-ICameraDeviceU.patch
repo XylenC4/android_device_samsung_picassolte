@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 03:20:49 +0100
+Subject: [PATCH 64/77] camera2 legacy: implement Android 16's
+ ICameraDeviceUser.startStreaming
+
+Android 16 added startStreaming for secondary clients of a shared camera
+session. The shim refuses shared mode at open, so it can never be called;
+throw ERROR_INVALID_OPERATION like the other unsupported operations so
+CameraDeviceUserShim still implements the whole interface.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ie2ace9d240f1e4ceaafee4b9b455a4abfb68f722
+(cherry picked from commit 42395e1d85e0e80f0a9291dfaf8108279d5cba04)
+---
+ .../camera2/legacy/CameraDeviceUserShim.java       | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/core/java/android/hardware/camera2/legacy/CameraDeviceUserShim.java b/core/java/android/hardware/camera2/legacy/CameraDeviceUserShim.java
+index 6a0a2e0cc..edb7fb40e 100644
+--- a/core/java/android/hardware/camera2/legacy/CameraDeviceUserShim.java
++++ b/core/java/android/hardware/camera2/legacy/CameraDeviceUserShim.java
+@@ -474,6 +474,20 @@ public class CameraDeviceUserShim implements ICameraDeviceUser {
+         return mLegacyDevice.submitRequestList(request, streaming);
+     }
+ 
++    /**
++     * Brief: Android 16 shared-session streaming for secondary clients. The shim refuses
++     *        shared mode when the camera is opened, so no secondary client can reach this.
++     * Params: streamIdxArray - stream ids to stream to; surfaceIdxArray - surface index per stream.
++     * Returns: never returns normally.
++     * @throws ServiceSpecificException always, with ERROR_INVALID_OPERATION.
++     */
++    @Override
++    public SubmitInfo startStreaming(int[] streamIdxArray, int[] surfaceIdxArray) {
++        String err = "Shared-mode streaming is not supported on legacy devices";
++        Log.e(TAG, err);
++        throw new ServiceSpecificException(ICameraService.ERROR_INVALID_OPERATION, err);
++    }
++
+     @Override
+     public long cancelRequest(int requestId) {
+         if (DEBUG) {
+-- 
+2.55.0
+

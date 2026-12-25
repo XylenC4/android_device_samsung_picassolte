@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 02:15:10 +0100
+Subject: [PATCH 07/10] Aperture: Tell the video encoder the frame rate as well
+
+The frame rate only went into the capture request, so only the camera knew
+about it. CameraX set the encoder up for 30 frames per second, and with the
+clocks for that it held up a camera that delivers 60: 29-38 fps instead of
+60 on a Galaxy Note 3. It also gets the bitrate for 60 now.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: I592d590400d4a63fb99ee7a0d6698f67ce21f766
+---
+ .../main/java/org/lineageos/aperture/CameraActivity.kt   | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+index ecc7035..f38089d 100644
+--- a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
++++ b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+@@ -46,6 +46,7 @@ import androidx.camera.core.AspectRatio
+ import androidx.camera.core.ExperimentalZeroShutterLag
+ import androidx.camera.core.ImageCapture
+ import androidx.camera.core.MirrorMode
++import androidx.camera.core.SurfaceRequest
+ import androidx.camera.core.resolutionselector.AspectRatioStrategy
+ import androidx.camera.core.resolutionselector.ResolutionSelector
+ import androidx.camera.extensions.ExtensionMode
+@@ -59,6 +60,7 @@ import androidx.camera.viewfinder.core.ZoomGestureDetector
+ import androidx.cardview.widget.CardView
+ import androidx.constraintlayout.widget.ConstraintLayout
+ import androidx.core.content.ContextCompat
++import androidx.core.util.toRange
+ import androidx.core.view.ViewCompat
+ import androidx.core.view.WindowCompat
+ import androidx.core.view.WindowInsetsCompat
+@@ -1599,6 +1601,13 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
+                 viewModel.cameraController.videoCaptureQualitySelector =
+                     QualitySelector.from(cameraConfiguration.videoQuality)
+ 
++                // Set the frame rate. The capture request options set further down only reach the
++                // camera: the encoder would be set up for 30 frames per second, with the clocks and
++                // the bitrate for that, and hold up a camera that delivers 60.
++                viewModel.cameraController.videoCaptureTargetFrameRate =
++                    cameraConfiguration.videoFrameRate?.range?.toRange()
++                        ?: SurfaceRequest.FRAME_RATE_RANGE_UNSPECIFIED
++
+                 // Preview in the video's aspect ratio: CameraX defaults Preview to 4:3, which
+                 // showed a wider field of view than a 16:9 recording
+                 viewModel.cameraController.previewResolutionSelector = previewResolutionSelector(
+-- 
+2.55.0
+

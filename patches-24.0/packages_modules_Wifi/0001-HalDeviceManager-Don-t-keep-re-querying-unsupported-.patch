@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 21:27:36 +0100
+Subject: [PATCH] HalDeviceManager: Don't keep re-querying unsupported chip
+ capabilities
+
+After every screen-on connectivity scan, WifiConnectivityManager checks
+whether a secondary STA could be created. Each check rebuilt the chip
+info and called getCapabilitiesBeforeIfacesExist(); on HALs that don't
+support it (legacy Broadcom drivers: the feature-set vendor command
+fails with EOPNOTSUPP) that is a HAL round trip plus an error log every
+~2.5 s, for an answer that never changes.
+
+Remember the unsupported result until the HAL restarts (the result stays
+CHIP_CAPABILITY_UNINITIALIZED as before), and only log the routine
+"bestIfaceCreationProposal is null" with verbose logging.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Iebf8409636b577cc195370d5216e0450c511d8dc
+(cherry picked from commit e0bc0c0fbfd2da5fa2241836a77cfead32a9d08c)
+---
+ .../android/server/wifi/HalDeviceManager.java    | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/service/java/com/android/server/wifi/HalDeviceManager.java b/service/java/com/android/server/wifi/HalDeviceManager.java
+index 285b5b86de..afbf6e65ef 100644
+--- a/service/java/com/android/server/wifi/HalDeviceManager.java
++++ b/service/java/com/android/server/wifi/HalDeviceManager.java
+@@ -89,6 +89,12 @@ public class HalDeviceManager {
+     // TODO: Determine if CHIP_CAPABILITY_UNINITIALIZED can be replaced with an empty BitSet
+     private static final BitSet CHIP_CAPABILITY_UNINITIALIZED = longToBitset(-1L);
+ 
++    /**
++     * The HAL answered "not supported" to getCapabilitiesBeforeIfacesExist (e.g. legacy Broadcom
++     * drivers without the feature-set vendor command); don't ask again until the HAL restarts.
++     */
++    private boolean mChipCapabilitiesUnsupported;
++
+     private static final int DBS_24G_5G_MASK =
+             WifiScanner.WIFI_BAND_24_GHZ | WifiScanner.WIFI_BAND_5_GHZ;
+     private static final int DBS_5G_6G_MASK =
+@@ -1140,6 +1146,8 @@ public class HalDeviceManager {
+         dispatchRttControllerLifecycleOnDestroyed();
+         mRttControllerLifecycleCallbacks.clear();
+         mWifiP2pIfaces.clear();
++        // A restarted HAL may support it.
++        mChipCapabilitiesUnsupported = false;
+     }
+ 
+     private class WifiDeathRecipient implements WifiHal.DeathRecipient {
+@@ -1780,7 +1788,9 @@ public class HalDeviceManager {
+                         }
+                     }
+                 }
+-                Log.i(
++                // Verbose only: on single-STA chips this is the normal answer to the secondary
++                // STA check that follows every connectivity scan.
++                if (mDbg) Log.i(
+                         TAG,
+                         "bestIfaceCreationProposal is null,"
+                                 + " requestIface="
+@@ -2977,6 +2987,7 @@ public class HalDeviceManager {
+      */
+     private BitSet getChipCapabilities(@NonNull WifiChip wifiChip) {
+         if (wifiChip == null) return new BitSet();
++        if (mChipCapabilitiesUnsupported) return CHIP_CAPABILITY_UNINITIALIZED;
+ 
+         WifiChip.Response<BitSet> capsResp = wifiChip.getCapabilitiesBeforeIfacesExist();
+         if (capsResp.getStatusCode() == WifiHal.WIFI_STATUS_SUCCESS) {
+@@ -2984,6 +2995,9 @@ public class HalDeviceManager {
+         } else if (capsResp.getStatusCode() != WifiHal.WIFI_STATUS_ERROR_REMOTE_EXCEPTION) {
+             // Non-remote exception here is likely because HIDL HAL < v1.5
+             // does not support getting capabilities before creating an interface.
++            // Remember it: this runs after every connectivity scan (secondary STA checks), and
++            // asking again only repeats the HAL call and its error log.
++            mChipCapabilitiesUnsupported = true;
+             return CHIP_CAPABILITY_UNINITIALIZED;
+         } else { // remote exception
+             return new BitSet();
+-- 
+2.55.0
+

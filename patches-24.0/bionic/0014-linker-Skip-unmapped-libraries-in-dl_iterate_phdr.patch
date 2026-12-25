@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 21:03:21 +0100
+Subject: [PATCH 14/15] linker: Skip unmapped libraries in dl_iterate_phdr
+
+NeoZygisk on 32-bit Android 16 munmaps its libzygisk.so inside every app
+but leaves the library's soinfo in the list, so dl_iterate_phdr hands
+out program headers that are no longer mapped. Instagram's startup crash
+reporter reads every object's headers and dies with SIGSEGV on each
+launch. Check with mincore() that each entry's phdr page is still
+mapped, skip it otherwise, and log the path once per process.
+
+Reported upstream: https://github.com/JingMatrix/NeoZygisk/issues/192
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Id9d33e532ee8ff6b9a6763feb22432fd886d1d88
+---
+ linker/linker.cpp | 33 +++++++++++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/linker/linker.cpp b/linker/linker.cpp
+index 35965a733..fe23d75e7 100644
+--- a/linker/linker.cpp
++++ b/linker/linker.cpp
+@@ -438,11 +438,44 @@ _Unwind_Ptr do_dl_unwind_find_exidx(_Unwind_Ptr pc, int* pcount) {
+ 
+ #endif
+ 
++/**
++ * @brief Tells whether a listed library's program headers are still mapped.
++ *
++ * Some root tools (NeoZygisk on 32-bit Android 16, for one) munmap their own
++ * library inside every app but leave its entry in the linker's list. Handing
++ * that entry to a dl_iterate_phdr callback makes any callback that reads the
++ * headers crash with SIGSEGV (Instagram's startup crash reporter does).
++ *
++ * @param si the library's soinfo
++ * @return true if the page holding si->phdr is mapped, or if there are no
++ *         headers to check; false if that page is no longer mapped
++ */
++static bool is_phdr_mapped(const soinfo* si) {
++  if (si->phdr == nullptr) return true;
++  int saved_errno = errno;
++  unsigned char resident;
++  void* page = reinterpret_cast<void*>(page_start(reinterpret_cast<ElfW(Addr)>(si->phdr)));
++  bool mapped = mincore(page, page_size(), &resident) == 0 || errno != ENOMEM;
++  errno = saved_errno;
++  return mapped;
++}
++
+ // Here, we only have to provide a callback to iterate across all the
+ // loaded libraries. gcc_eh does the rest.
+ int do_dl_iterate_phdr(int (*cb)(dl_phdr_info* info, size_t size, void* data), void* data) {
+   int rv = 0;
+   for (soinfo* si = solist_get_head(); si != nullptr; si = si->next) {
++    // Skip libraries whose memory was unmapped without dlclose (see is_phdr_mapped).
++    if (!is_phdr_mapped(si)) {
++      static bool warned = false;
++      if (!warned) {
++        warned = true;
++        async_safe_format_log(ANDROID_LOG_WARN, "linker",
++                              "dl_iterate_phdr: skipping \"%s\": its memory was unmapped "
++                              "without dlclose", si->get_realpath());
++      }
++      continue;
++    }
+     dl_phdr_info dl_info;
+     dl_info.dlpi_addr = si->link_map_head.l_addr;
+     dl_info.dlpi_name = si->link_map_head.l_name;
+-- 
+2.55.0
+

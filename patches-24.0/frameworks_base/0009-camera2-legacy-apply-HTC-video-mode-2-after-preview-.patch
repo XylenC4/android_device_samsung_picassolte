@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: eirikr <151315375+Oichkatzelesfrettschen@users.noreply.github.com>
+Date: Mon, 28 Sep 2026 00:06:16 -0700
+Subject: [PATCH 09/77] camera2 legacy: apply HTC video-mode 2 after preview
+ starts
+
+Build 101 records a [60,60] request through the recording stream at 29.9 fps
+with the ISP at 29.9 fps: the first request sets video-mode 2 while preview is
+stopped, and the HAL then recomputes its fps range for the 30 fps video mode.
+The HAL keeps the 60 fps range when video-mode changes on a running preview,
+so a request introducing video-mode 2 before preview runs now starts preview
+with the other parameters and applies video-mode 2 afterwards.
+
+Assisted-by: Claude Code (claude-opus-5-5)
+(cherry picked from commit 8a0fb282fa0530ad68df7bab51a8425747f50bc1)
+(cherry picked from commit 0b7c388d1b8ddf96ce85e06f2095dc1b9d130c34)
+---
+ .../camera2/legacy/RequestThreadManager.java  | 24 ++++++++++++++++++-
+ 1 file changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/core/java/android/hardware/camera2/legacy/RequestThreadManager.java b/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
+index 533e793c5..4e76a9e98 100644
+--- a/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
++++ b/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
+@@ -119,6 +119,15 @@ public class RequestThreadManager {
+      */
+     private static final String RECORD_STREAM_PROPERTY = "debug.camera.legacy_record_stream";
+ 
++    /*
++     * The HTC HAL1 recomputes its fps range for the 30 fps video mode when video-mode 2 is set
++     * while preview is stopped, and keeps the 60 fps range of video-mode 2 when the key changes
++     * on a running preview. A request that introduces video-mode 2 before preview runs starts
++     * preview without it and applies it afterwards.
++     */
++    private static final String HTC_VIDEO_MODE_KEY = "video-mode";
++    private static final String HTC_VIDEO_MODE_HFR = "2";
++
+     // Video encoder output fed by the HAL1 recording stream, or null.
+     private Surface mRecordOutput;
+     private Size mRecordOutputSize;
+@@ -893,6 +902,7 @@ public class RequestThreadManager {
+                         CaptureRequest request = holder.getRequest();
+ 
+                         boolean paramsChanged = false;
++                        Camera.Parameters deferredVideoModeParams = null;
+ 
+                         // Only update parameters if the request has changed
+                         if (mLastRequest == null || mLastRequest.captureRequest != request) {
+@@ -911,7 +921,16 @@ public class RequestThreadManager {
+                             // If the parameters have changed, set them in the Camera1 API.
+                             if (!mParams.same(legacyRequest.parameters)) {
+                                 try {
+-                                    mCamera.setParameters(legacyRequest.parameters);
++                                    Camera.Parameters applied = legacyRequest.parameters;
++                                    if (!mPreviewRunning && holder.hasPreviewTargets()
++                                            && HTC_VIDEO_MODE_HFR.equals(
++                                                    applied.get(HTC_VIDEO_MODE_KEY))) {
++                                        deferredVideoModeParams = applied;
++                                        applied = Camera.getEmptyParameters();
++                                        applied.unflatten(deferredVideoModeParams.flatten());
++                                        applied.remove(HTC_VIDEO_MODE_KEY);
++                                    }
++                                    mCamera.setParameters(applied);
+                                 } catch (RuntimeException e) {
+                                     // If setting the parameters failed, report a request error to
+                                     // the camera client, and skip any further work for this request
+@@ -947,6 +966,9 @@ public class RequestThreadManager {
+                             // face detection or auto focus
+                             if (holder.hasPreviewTargets()) {
+                                 doPreviewCapture(holder);
++                                if (deferredVideoModeParams != null) {
++                                    mCamera.setParameters(deferredVideoModeParams);
++                                }
+                                 updateRecordStream(holder, burstHolder.isRepeating());
+                             }
+                             if (holder.hasJpegTargets()) {
+-- 
+2.55.0
+

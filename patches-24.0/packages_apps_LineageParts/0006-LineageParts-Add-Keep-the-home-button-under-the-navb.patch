@@ -1,0 +1,996 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 07:56:39 +0100
+Subject: [PATCH 6/6] LineageParts: Add "Keep the home button" under the navbar
+ switch
+
+Shown below "Enable on-screen nav bar" only while the navigation bar is
+on, and only on devices with a home key and a key disabler. It sets
+LineageSettings.Secure.NAVBAR_KEEP_HOME_KEY, so the hardware home button
+keeps working next to the on-screen navigation bar; "Home button answers
+call" then stays available too. Translated into every locale the app
+ships.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I21a64699d3a650cf8496f3c074c30f70597f2cd2
+(cherry picked from commit 586f4573c48037de32956175c7bb9234357888e5)
+---
+ res/values-af/strings.xml                     |  2 +
+ res/values-ar/strings.xml                     |  2 +
+ res/values-az/strings.xml                     |  2 +
+ res/values-be/strings.xml                     |  2 +
+ res/values-bg/strings.xml                     |  2 +
+ res/values-ca/strings.xml                     |  2 +
+ res/values-ckb/strings.xml                    |  2 +
+ res/values-cs/strings.xml                     |  2 +
+ res/values-cy/strings.xml                     |  2 +
+ res/values-da/strings.xml                     |  2 +
+ res/values-de/strings.xml                     |  2 +
+ res/values-el/strings.xml                     |  2 +
+ res/values-en-rAU/strings.xml                 |  2 +
+ res/values-en-rCA/strings.xml                 |  2 +
+ res/values-en-rGB/strings.xml                 |  2 +
+ res/values-en-rIN/strings.xml                 |  2 +
+ res/values-es-rUS/strings.xml                 |  2 +
+ res/values-es/strings.xml                     |  2 +
+ res/values-et/strings.xml                     |  2 +
+ res/values-eu/strings.xml                     |  2 +
+ res/values-fa/strings.xml                     |  2 +
+ res/values-fi/strings.xml                     |  2 +
+ res/values-fr/strings.xml                     |  2 +
+ res/values-fur-rIT/strings.xml                |  2 +
+ res/values-fy-rNL/strings.xml                 |  2 +
+ res/values-ga-rIE/strings.xml                 |  2 +
+ res/values-gd/strings.xml                     |  2 +
+ res/values-gl/strings.xml                     |  2 +
+ res/values-hr/strings.xml                     |  2 +
+ res/values-hu/strings.xml                     |  2 +
+ res/values-in/strings.xml                     |  2 +
+ res/values-is/strings.xml                     |  2 +
+ res/values-it/strings.xml                     |  2 +
+ res/values-iw/strings.xml                     |  2 +
+ res/values-ja/strings.xml                     |  2 +
+ res/values-ka/strings.xml                     |  2 +
+ res/values-kn/strings.xml                     |  2 +
+ res/values-ko/strings.xml                     |  2 +
+ res/values-mk/strings.xml                     |  2 +
+ res/values-nb/strings.xml                     |  2 +
+ res/values-nl/strings.xml                     |  2 +
+ res/values-nn-rNO/strings.xml                 |  2 +
+ res/values-pl/strings.xml                     |  2 +
+ res/values-pt-rBR/strings.xml                 |  2 +
+ res/values-pt-rPT/strings.xml                 |  2 +
+ res/values-ro/strings.xml                     |  2 +
+ res/values-ru/strings.xml                     |  2 +
+ res/values-sc-rIT/strings.xml                 |  2 +
+ res/values-sk/strings.xml                     |  2 +
+ res/values-sl/strings.xml                     |  2 +
+ res/values-sq/strings.xml                     |  2 +
+ res/values-sr/strings.xml                     |  2 +
+ res/values-sv/strings.xml                     |  2 +
+ res/values-th/strings.xml                     |  2 +
+ res/values-tr/strings.xml                     |  2 +
+ res/values-ug/strings.xml                     |  2 +
+ res/values-uk/strings.xml                     |  2 +
+ res/values-vi/strings.xml                     |  2 +
+ res/values-zh-rCN/strings.xml                 |  2 +
+ res/values-zh-rTW/strings.xml                 |  2 +
+ res/values/strings.xml                        |  2 +
+ res/xml/button_settings.xml                   |  7 ++++
+ .../lineageparts/input/ButtonSettings.java    | 41 ++++++++++++++++++-
+ 63 files changed, 169 insertions(+), 1 deletion(-)
+
+diff --git a/res/values-af/strings.xml b/res/values-af/strings.xml
+index 9ee40b3..17ec434 100644
+--- a/res/values-af/strings.xml
++++ b/res/values-af/strings.xml
+@@ -172,6 +172,8 @@
+     <string name="backlight_summary_enabled">Geaktiveer</string>
+     <string name="disable_navkeys_title">Aktiveer op-skerm navigasiebalk</string>
+     <string name="disable_navkeys_summary">Aktiveer op-skerm navigasiebalk en deaktiveer hardewareknoppies</string>
++    <string name="navbar_keep_home_key_title">Behou die tuisknoppie</string>
++    <string name="navbar_keep_home_key_summary">Die hardeware-tuisknoppie bly werk saam met die op-skerm navigasiebalk</string>
+     <string name="navigation_bar_category">Navigasiebalk</string>
+     <string name="navigation_bar_left_summary">Plaas die navigasie balk aan die linkerkant van die skerm in landskap modus</string>
+     <string name="navigation_bar_home_long_press_title">Tuis lang druk aksie</string>
+diff --git a/res/values-ar/strings.xml b/res/values-ar/strings.xml
+index 1ab2261..1e044f9 100644
+--- a/res/values-ar/strings.xml
++++ b/res/values-ar/strings.xml
+@@ -187,6 +187,8 @@
+     <string name="backlight_summary_enabled">مفعل</string>
+     <string name="disable_navkeys_title">تفعيل شريط التنقل على الشاشة</string>
+     <string name="disable_navkeys_summary">تفعيل شريط التنقل على الشاشة وتعطيل أزرار الجهاز</string>
++    <string name="navbar_keep_home_key_title">الاحتفاظ بزر القائمة الرئيسية</string>
++    <string name="navbar_keep_home_key_summary">يظل زر القائمة الرئيسية في الجهاز يعمل مع شريط التنقل على الشاشة</string>
+     <string name="swap_capacitive_keys_title">تبديل الأزرار الضغطية</string>
+     <string name="swap_capacitive_keys_summary">قم بتبديل ترتيب زري التطبيقات الحديثة والرجوع</string>
+     <string name="navigation_bar_category">شريط التنقل</string>
+diff --git a/res/values-az/strings.xml b/res/values-az/strings.xml
+index 6d6583b..7aa8471 100644
+--- a/res/values-az/strings.xml
++++ b/res/values-az/strings.xml
+@@ -211,6 +211,8 @@
+     <string name="backlight_summary_enabled">Fəallaşdırıldı</string>
+     <string name="disable_navkeys_title">Ekranda naviqasiya çubuğunu fəallaşdır</string>
+     <string name="disable_navkeys_summary">Ekranda naviqasiya çubuğunu fəallaşdır və donanım düymələrini sıradan çıxart</string>
++    <string name="navbar_keep_home_key_title">Ana ekran düyməsini saxla</string>
++    <string name="navbar_keep_home_key_summary">Donanım ana ekran düyməsi ekrandakı naviqasiya çubuğu ilə birlikdə işləməyə davam edir</string>
+     <string name="swap_capacitive_keys_title">Toxunaqlı düymələri dəyişdirin</string>
+     <string name="swap_capacitive_keys_summary">Ən son tətbiqlər və geri düymələrinin yerini dəyişdir</string>
+     <string name="navigation_bar_category">Naviqasiya çubuğu</string>
+diff --git a/res/values-be/strings.xml b/res/values-be/strings.xml
+index 240e80d..1c7f627 100644
+--- a/res/values-be/strings.xml
++++ b/res/values-be/strings.xml
+@@ -142,6 +142,8 @@
+     <string name="backlight_summary_enabled">Уключана</string>
+     <string name="disable_navkeys_title">Уключыць экранную панэль навігацыі</string>
+     <string name="disable_navkeys_summary">Уключыць экранную панэль навігацыі і адключыць апаратныя кнопкі</string>
++    <string name="navbar_keep_home_key_title">Пакінуць кнопку «Дадому»</string>
++    <string name="navbar_keep_home_key_summary">Апаратная кнопка «Дадому» працуе разам з экраннай панэллю навігацыі</string>
+     <string name="navigation_bar_category">Панэль навігацыі</string>
+     <string name="navigation_bar_enable_taskbar_title">Уключыць панэль задач</string>
+     <string name="navigation_bar_left_summary">Адлюстроўваць панэль навігацыі злева ў альбомнай арыентацыі</string>
+diff --git a/res/values-bg/strings.xml b/res/values-bg/strings.xml
+index ca6417f..f786e38 100644
+--- a/res/values-bg/strings.xml
++++ b/res/values-bg/strings.xml
+@@ -207,6 +207,8 @@
+     <string name="backlight_summary_enabled">Активирани</string>
+     <string name="disable_navkeys_title">Разреши екранната лента за навигация</string>
+     <string name="disable_navkeys_summary">Разреши екранна навигационна лента и забрани хардуерните бутони</string>
++    <string name="navbar_keep_home_key_title">Запази бутона \"Начало\"</string>
++    <string name="navbar_keep_home_key_summary">Хардуерният бутон \"Начало\" продължава да работи заедно с екранната лента за навигация</string>
+     <string name="swap_capacitive_keys_title">Размени капацитивните бутони</string>
+     <string name="swap_capacitive_keys_summary">Размяна на бутоните \"Последни\" и \"Назад\"</string>
+     <string name="navigation_bar_category">Навигационна лента</string>
+diff --git a/res/values-ca/strings.xml b/res/values-ca/strings.xml
+index 7ae498c..9386512 100644
+--- a/res/values-ca/strings.xml
++++ b/res/values-ca/strings.xml
+@@ -235,6 +235,8 @@
+     <string name="backlight_summary_enabled">Activada</string>
+     <string name="disable_navkeys_title">Habilita la barra de navegació en pantalla</string>
+     <string name="disable_navkeys_summary">Habilita la barra de navegació en pantalla i deshabilita els botons físics</string>
++    <string name="navbar_keep_home_key_title">Mantén el botó d\'inici</string>
++    <string name="navbar_keep_home_key_summary">El botó d\'inici físic continua funcionant juntament amb la barra de navegació en pantalla</string>
+     <string name="swap_capacitive_keys_title">Canvia els botons capacitius</string>
+     <string name="swap_capacitive_keys_summary">Canvia l\'ordre dels botons recent i enrere</string>
+     <string name="navigation_bar_category">Barra de navegació</string>
+diff --git a/res/values-ckb/strings.xml b/res/values-ckb/strings.xml
+index b0bae57..3d9621e 100644
+--- a/res/values-ckb/strings.xml
++++ b/res/values-ckb/strings.xml
+@@ -215,6 +215,8 @@
+     <string name="backlight_summary_enabled">چالاککراو</string>
+     <string name="disable_navkeys_title">چالاککردنی شریتی ڕێدۆزی لەسەر ڕوونما</string>
+     <string name="disable_navkeys_summary">چالاککردنی شریتی ڕێدۆزی (Nav bar) و ناچالاککردنی دوگمە ڕەقەکاڵاکان</string>
++    <string name="navbar_keep_home_key_title">هێشتنەوەی دوگمەی ماڵەوە</string>
++    <string name="navbar_keep_home_key_summary">دوگمەی ماڵەوەی ڕەق لەگەڵ شریتی ڕێدۆزی سەر ڕوونما بەردەوام کار دەکات</string>
+     <string name="swap_capacitive_keys_title">گۆڕینی شوێنی دوگمەکان</string>
+     <string name="swap_capacitive_keys_summary">گۆڕینی شوێنی دوگمەی دوایین بەرنامەکان و گەڕانەوە</string>
+     <string name="navigation_bar_category">شریتی ڕێدۆزی</string>
+diff --git a/res/values-cs/strings.xml b/res/values-cs/strings.xml
+index 2036e7b..7f93d48 100644
+--- a/res/values-cs/strings.xml
++++ b/res/values-cs/strings.xml
+@@ -207,6 +207,8 @@
+     <string name="backlight_summary_enabled">Povoleno</string>
+     <string name="disable_navkeys_title">Povolit navigační lištu na obrazovce</string>
+     <string name="disable_navkeys_summary">Povolit navigační lištu na obrazovce a zakázat hardwarová tlačítka</string>
++    <string name="navbar_keep_home_key_title">Ponechat tlačítko Domů</string>
++    <string name="navbar_keep_home_key_summary">Hardwarové tlačítko Domů funguje i s navigační lištou na obrazovce</string>
+     <string name="swap_capacitive_keys_title">Prohodit kapacitní tlačítka</string>
+     <string name="swap_capacitive_keys_summary">Prohodit pořadí tlačítek „Nedávné aplikace“ a\u00a0„Zpět“</string>
+     <string name="navigation_bar_category">Navigační lišta</string>
+diff --git a/res/values-cy/strings.xml b/res/values-cy/strings.xml
+index 541e38d..da4a88d 100644
+--- a/res/values-cy/strings.xml
++++ b/res/values-cy/strings.xml
+@@ -203,6 +203,8 @@
+     <string name="backlight_summary_enabled">Galluogwyd</string>
+     <string name="disable_navkeys_title">Galluogi bar llywio ar y sgrin</string>
+     <string name="disable_navkeys_summary">Galluogi\'r bar llywio ar y sgrin ac analluogi\'r botymau caledwedd</string>
++    <string name="navbar_keep_home_key_title">Cadw\'r botwm cartref</string>
++    <string name="navbar_keep_home_key_summary">Mae\'r botwm cartref caledwedd yn parhau i weithio ochr yn ochr â\'r bar llywio ar y sgrin</string>
+     <string name="swap_capacitive_keys_title">Cyfnewid botymau cynhwysaidd</string>
+     <string name="swap_capacitive_keys_summary">Cyfnewid trefn botymau nôl a diweddar</string>
+     <string name="navigation_bar_category">Bar llywio</string>
+diff --git a/res/values-da/strings.xml b/res/values-da/strings.xml
+index 0ba9f0c..a9890e7 100644
+--- a/res/values-da/strings.xml
++++ b/res/values-da/strings.xml
+@@ -202,6 +202,8 @@
+     <string name="backlight_summary_enabled">Aktiveret</string>
+     <string name="disable_navkeys_title">Aktivér navigationsbjælke på skærm</string>
+     <string name="disable_navkeys_summary">Aktivér navigationsbjælke på skærm og deaktivér fysiske knapper</string>
++    <string name="navbar_keep_home_key_title">Behold Hjem-knappen</string>
++    <string name="navbar_keep_home_key_summary">Den fysiske Hjem-knap virker stadig sammen med navigationsbjælken på skærmen</string>
+     <string name="swap_capacitive_keys_title">Ombyt kapacitive knapper</string>
+     <string name="swap_capacitive_keys_summary">Byt om på rækkefølgen af seneste- og tilbage-knapper</string>
+     <string name="navigation_bar_category">Navigationsbjælke</string>
+diff --git a/res/values-de/strings.xml b/res/values-de/strings.xml
+index 9281ee8..827b5f6 100644
+--- a/res/values-de/strings.xml
++++ b/res/values-de/strings.xml
+@@ -209,6 +209,8 @@
+     <string name="backlight_summary_enabled">Aktiviert</string>
+     <string name="disable_navkeys_title">Navigationsleiste aktivieren</string>
+     <string name="disable_navkeys_summary">Navigationstasten deaktivieren und stattdessen eine Navigationsleiste auf dem Bildschirm anzeigen</string>
++    <string name="navbar_keep_home_key_title">Home-Taste beibehalten</string>
++    <string name="navbar_keep_home_key_summary">Die physische Home-Taste funktioniert weiterhin zusätzlich zur Navigationsleiste auf dem Bildschirm</string>
+     <string name="swap_capacitive_keys_title">Sensortasten tauschen</string>
+     <string name="swap_capacitive_keys_summary">Anordnung der Tasten für Anwendungsverlauf und Zurück tauschen</string>
+     <string name="navigation_bar_category">Navigationsleiste</string>
+diff --git a/res/values-el/strings.xml b/res/values-el/strings.xml
+index 387486e..03c5720 100644
+--- a/res/values-el/strings.xml
++++ b/res/values-el/strings.xml
+@@ -210,6 +210,8 @@
+     <string name="backlight_summary_enabled">Ενεργοποιημένο</string>
+     <string name="disable_navkeys_title">Ενεργοποίηση γραμμής πλοήγησης</string>
+     <string name="disable_navkeys_summary">Ενεργοποίηση της γραμμής πλοήγησης στην οθόνη και απενεργοποίηση των φυσικών πλήκτρων</string>
++    <string name="navbar_keep_home_key_title">Διατήρηση πλήκτρου αρχικής οθόνης</string>
++    <string name="navbar_keep_home_key_summary">Το φυσικό πλήκτρο αρχικής οθόνης συνεχίζει να λειτουργεί μαζί με τη γραμμή πλοήγησης στην οθόνη</string>
+     <string name="swap_capacitive_keys_title">Εναλλαγή πλήκτρων αφής</string>
+     <string name="swap_capacitive_keys_summary">Εναλλαγή της διάταξης των πλήκτρων προσφάτων και πίσω</string>
+     <string name="navigation_bar_category">Γραμμή πλοήγησης</string>
+diff --git a/res/values-en-rAU/strings.xml b/res/values-en-rAU/strings.xml
+index e7e843b..81d2dc4 100644
+--- a/res/values-en-rAU/strings.xml
++++ b/res/values-en-rAU/strings.xml
+@@ -210,6 +210,8 @@
+     <string name="backlight_summary_enabled">Enabled</string>
+     <string name="disable_navkeys_title">Enable on-screen nav bar</string>
+     <string name="disable_navkeys_summary">Enable on-screen navigation bar and disable hardware buttons</string>
++    <string name="navbar_keep_home_key_title">Keep the home button</string>
++    <string name="navbar_keep_home_key_summary">The hardware home button keeps working alongside the on-screen nav bar</string>
+     <string name="swap_capacitive_keys_title">Swap capacitive buttons</string>
+     <string name="swap_capacitive_keys_summary">Swap the order of recents and back buttons</string>
+     <string name="navigation_bar_category">Navigation bar</string>
+diff --git a/res/values-en-rCA/strings.xml b/res/values-en-rCA/strings.xml
+index 54c6d80..fae4429 100644
+--- a/res/values-en-rCA/strings.xml
++++ b/res/values-en-rCA/strings.xml
+@@ -210,6 +210,8 @@
+     <string name="backlight_summary_enabled">Enabled</string>
+     <string name="disable_navkeys_title">Enable on-screen nav bar</string>
+     <string name="disable_navkeys_summary">Enable on-screen navigation bar and disable hardware buttons</string>
++    <string name="navbar_keep_home_key_title">Keep the home button</string>
++    <string name="navbar_keep_home_key_summary">The hardware home button keeps working alongside the on-screen nav bar</string>
+     <string name="swap_capacitive_keys_title">Swap capacitive buttons</string>
+     <string name="swap_capacitive_keys_summary">Swap the order of recents and back buttons</string>
+     <string name="navigation_bar_category">Navigation bar</string>
+diff --git a/res/values-en-rGB/strings.xml b/res/values-en-rGB/strings.xml
+index 6f0ed28..8ab2fd8 100644
+--- a/res/values-en-rGB/strings.xml
++++ b/res/values-en-rGB/strings.xml
+@@ -210,6 +210,8 @@
+     <string name="backlight_summary_enabled">Enabled</string>
+     <string name="disable_navkeys_title">Enable on-screen nav bar</string>
+     <string name="disable_navkeys_summary">Enable on-screen navigation bar and disable hardware buttons</string>
++    <string name="navbar_keep_home_key_title">Keep the home button</string>
++    <string name="navbar_keep_home_key_summary">The hardware home button keeps working alongside the on-screen nav bar</string>
+     <string name="swap_capacitive_keys_title">Swap capacitive buttons</string>
+     <string name="swap_capacitive_keys_summary">Swap the order of recents and back buttons</string>
+     <string name="navigation_bar_category">Navigation bar</string>
+diff --git a/res/values-en-rIN/strings.xml b/res/values-en-rIN/strings.xml
+index cf29cd5..36a2799 100644
+--- a/res/values-en-rIN/strings.xml
++++ b/res/values-en-rIN/strings.xml
+@@ -210,6 +210,8 @@
+     <string name="backlight_summary_enabled">Enabled</string>
+     <string name="disable_navkeys_title">Enable on-screen nav bar</string>
+     <string name="disable_navkeys_summary">Enable on-screen navigation bar and disable hardware buttons</string>
++    <string name="navbar_keep_home_key_title">Keep the home button</string>
++    <string name="navbar_keep_home_key_summary">The hardware home button keeps working alongside the on-screen nav bar</string>
+     <string name="swap_capacitive_keys_title">Swap capacitive buttons</string>
+     <string name="swap_capacitive_keys_summary">Swap the order of recents and back buttons</string>
+     <string name="navigation_bar_category">Navigation bar</string>
+diff --git a/res/values-es-rUS/strings.xml b/res/values-es-rUS/strings.xml
+index b86e120..f395ad1 100644
+--- a/res/values-es-rUS/strings.xml
++++ b/res/values-es-rUS/strings.xml
+@@ -184,6 +184,8 @@
+     <string name="backlight_summary_enabled">Activado</string>
+     <string name="disable_navkeys_title">Activar barra de navegación en pantalla</string>
+     <string name="disable_navkeys_summary">Activar la barra de navegación en pantalla y desactivar los botones físicos</string>
++    <string name="navbar_keep_home_key_title">Mantener el botón de inicio</string>
++    <string name="navbar_keep_home_key_summary">El botón de inicio físico sigue funcionando junto con la barra de navegación en pantalla</string>
+     <string name="navigation_bar_category">Barra de navegación</string>
+     <string name="navigation_bar_left_summary">Colocar la barra de navegación a la izquierda de la pantalla en modo horizontal</string>
+     <string name="navigation_bar_home_long_press_title">Acción de pulsación larga en Inicio</string>
+diff --git a/res/values-es/strings.xml b/res/values-es/strings.xml
+index 7961426..d23176a 100644
+--- a/res/values-es/strings.xml
++++ b/res/values-es/strings.xml
+@@ -210,6 +210,8 @@
+     <string name="backlight_summary_enabled">Activado</string>
+     <string name="disable_navkeys_title">Activar la barra de navegación</string>
+     <string name="disable_navkeys_summary">Activar la barra de navegación en pantalla y desactivar los botones físicos</string>
++    <string name="navbar_keep_home_key_title">Mantener el botón de Inicio</string>
++    <string name="navbar_keep_home_key_summary">El botón de Inicio físico sigue funcionando junto con la barra de navegación en pantalla</string>
+     <string name="swap_capacitive_keys_title">Intercambiar botones capacitivos</string>
+     <string name="swap_capacitive_keys_summary">Intercambiar el orden de los botones \"Recientes\" y \"Atrás\"</string>
+     <string name="navigation_bar_category">Barra de navegación</string>
+diff --git a/res/values-et/strings.xml b/res/values-et/strings.xml
+index 5a69a6e..16ae90d 100644
+--- a/res/values-et/strings.xml
++++ b/res/values-et/strings.xml
+@@ -188,6 +188,8 @@
+     <string name="backlight_summary_enabled">Lubatud</string>
+     <string name="disable_navkeys_title">Luba navigeerimisriba ekraanil</string>
+     <string name="disable_navkeys_summary">Luba navigeerimisriba ekraanil ning keela riistvaralised nupud</string>
++    <string name="navbar_keep_home_key_title">Säilita kodunupp</string>
++    <string name="navbar_keep_home_key_summary">Riistvaraline kodunupp töötab edasi koos ekraanil oleva navigeerimisribaga</string>
+     <string name="swap_capacitive_keys_title">Vaheta puutetundlikud nupud</string>
+     <string name="swap_capacitive_keys_summary">Vaheta omavahel hiljutiste ja tagasinupp</string>
+     <string name="navigation_bar_category">Navigeerimisriba</string>
+diff --git a/res/values-eu/strings.xml b/res/values-eu/strings.xml
+index 8b4ce66..5acd9c9 100644
+--- a/res/values-eu/strings.xml
++++ b/res/values-eu/strings.xml
+@@ -182,6 +182,8 @@
+     <string name="backlight_summary_enabled">Gaituta</string>
+     <string name="disable_navkeys_title">Gaitu pantailako nabigazio-barra</string>
+     <string name="disable_navkeys_summary">Gaitu pantailako nabigazio-barra eta ezgaitu botoi fisikoak</string>
++    <string name="navbar_keep_home_key_title">Mantendu hasiera botoia</string>
++    <string name="navbar_keep_home_key_summary">Hasiera botoi fisikoak pantailako nabigazio-barrarekin batera funtzionatzen jarraitzen du</string>
+     <string name="navigation_bar_category">Nabigazio-barra</string>
+     <string name="navigation_bar_left_summary">Kokatu nabigazio-barra pantailaren ezkerraldean paisaia moduan</string>
+     <string name="navigation_bar_home_long_press_title">Hasiera botoian luze zapaltzearen ekintza</string>
+diff --git a/res/values-fa/strings.xml b/res/values-fa/strings.xml
+index 29c9227..71acc28 100644
+--- a/res/values-fa/strings.xml
++++ b/res/values-fa/strings.xml
+@@ -226,6 +226,8 @@
+     <string name="backlight_summary_enabled">فعال</string>
+     <string name="disable_navkeys_title">فعال کردن نوار ناوبری روی صفحه</string>
+     <string name="disable_navkeys_summary">فعال کردن نوار ناوبری روی صفحه و غیرفعال کردن دکمه‌های سخت‌افزاری</string>
++    <string name="navbar_keep_home_key_title">نگه‌داشتن دکمهٔ خانه</string>
++    <string name="navbar_keep_home_key_summary">دکمهٔ خانهٔ سخت‌افزاری همراه با نوار ناوبری روی صفحه کار می‌کند</string>
+     <string name="swap_capacitive_keys_title">جابجایی دکمه‌های خازنی</string>
+     <string name="swap_capacitive_keys_summary">عوض کردن ترتیب دکمه های بازگشت و برنامه‌های اخیر</string>
+     <string name="navigation_bar_category">نوار ناوبری</string>
+diff --git a/res/values-fi/strings.xml b/res/values-fi/strings.xml
+index cf5153a..d5f309a 100644
+--- a/res/values-fi/strings.xml
++++ b/res/values-fi/strings.xml
+@@ -188,6 +188,8 @@
+     <string name="backlight_summary_enabled">Käytössä</string>
+     <string name="disable_navkeys_title">Näytön navigointipalkki</string>
+     <string name="disable_navkeys_summary">Ota näytön navigointipalkki käyttöön ja poista fyysiset näppäimet käytöstä</string>
++    <string name="navbar_keep_home_key_title">Säilytä kotinäppäin</string>
++    <string name="navbar_keep_home_key_summary">Fyysinen kotinäppäin toimii edelleen näytön navigointipalkin rinnalla</string>
+     <string name="swap_capacitive_keys_title">Vaihda kosketusnäppäimet</string>
+     <string name="swap_capacitive_keys_summary">Vaihda Takaisin- ja Viimeisimmät-näppäinten paikkaa</string>
+     <string name="navigation_bar_category">Navigointipalkki</string>
+diff --git a/res/values-fr/strings.xml b/res/values-fr/strings.xml
+index f574435..aee804d 100644
+--- a/res/values-fr/strings.xml
++++ b/res/values-fr/strings.xml
+@@ -211,6 +211,8 @@
+     <string name="backlight_summary_enabled">Activé</string>
+     <string name="disable_navkeys_title">Activer la barre de navigation à l\'écran</string>
+     <string name="disable_navkeys_summary">Activer la barre de navigation à l\'écran et désactiver les touches physiques</string>
++    <string name="navbar_keep_home_key_title">Garder le bouton d\'accueil</string>
++    <string name="navbar_keep_home_key_summary">Le bouton d\'accueil physique reste actif en plus de la barre de navigation à l\'écran</string>
+     <string name="swap_capacitive_keys_title">Permuter les touches tactiles</string>
+     <string name="swap_capacitive_keys_summary">Permuter les boutons retour et récent</string>
+     <string name="navigation_bar_category">Barre de navigation</string>
+diff --git a/res/values-fur-rIT/strings.xml b/res/values-fur-rIT/strings.xml
+index f71d779..2b5df6f 100644
+--- a/res/values-fur-rIT/strings.xml
++++ b/res/values-fur-rIT/strings.xml
+@@ -207,6 +207,8 @@
+     <string name="backlight_summary_enabled">Ativade</string>
+     <string name="disable_navkeys_title">Abilite la sbare di navigazion su schermi</string>
+     <string name="disable_navkeys_summary">Abilite la sbare di navigazion su schermi e disative i botons fisics</string>
++    <string name="navbar_keep_home_key_title">Ten il boton Inizi</string>
++    <string name="navbar_keep_home_key_summary">Il boton Inizi fisic al continue a funzionâ dutun cu la sbare di navigazion su schermi</string>
+     <string name="swap_capacitive_keys_title">Scambie i botons capacitîfs</string>
+     <string name="swap_capacitive_keys_summary">Scambie l\'ordin dai botons \"resints\" e \"indaûr\"</string>
+     <string name="navigation_bar_category">Sbare di navigazion</string>
+diff --git a/res/values-fy-rNL/strings.xml b/res/values-fy-rNL/strings.xml
+index 2c2904d..04a824a 100644
+--- a/res/values-fy-rNL/strings.xml
++++ b/res/values-fy-rNL/strings.xml
+@@ -182,6 +182,8 @@
+     <string name="backlight_summary_enabled">Ynskeakele</string>
+     <string name="disable_navkeys_title">On-screen navigaasjebalke ynskeakelje</string>
+     <string name="disable_navkeys_summary">On-screen navigaasjebalke ynskeakelje en hardwareknoppen útskeakelje</string>
++    <string name="navbar_keep_home_key_title">Thúsknop behâlde</string>
++    <string name="navbar_keep_home_key_summary">De hardware-thúsknop bliuwt wurkjen neist de on-screen navigaasjebalke</string>
+     <string name="navigation_bar_category">Navigaasjebalke</string>
+     <string name="navigation_bar_left_summary">Navigaasjebalke oan de linkerkant fan it skerm toane yn lizzende stân</string>
+     <string name="navigation_bar_home_long_press_title">Thúsknop lang yndrukke</string>
+diff --git a/res/values-ga-rIE/strings.xml b/res/values-ga-rIE/strings.xml
+index 5202d8d..df1b702 100644
+--- a/res/values-ga-rIE/strings.xml
++++ b/res/values-ga-rIE/strings.xml
+@@ -232,6 +232,8 @@
+     <string name="backlight_summary_enabled">Cumasaithe</string>
+     <string name="disable_navkeys_title">Cumasaigh barra nascleanúna ar an scáileán</string>
+     <string name="disable_navkeys_summary">Cumasaigh barra nascleanúna ar an scáileán agus díchumasaigh cnaipí crua-earraí</string>
++    <string name="navbar_keep_home_key_title">Coinnigh an cnaipe baile</string>
++    <string name="navbar_keep_home_key_summary">Leanann an cnaipe baile crua-earraí ag obair in éineacht leis an mbarra nascleanúna ar an scáileán</string>
+     <string name="swap_capacitive_keys_title">Babhtáil cnaipí capacitive</string>
+     <string name="swap_capacitive_keys_summary">Babhtáil ord na n-úrscéalta agus na gcnaipí cúil</string>
+     <string name="navigation_bar_category">Barra loingseoireachta</string>
+diff --git a/res/values-gd/strings.xml b/res/values-gd/strings.xml
+index 483bee1..6d1395e 100644
+--- a/res/values-gd/strings.xml
++++ b/res/values-gd/strings.xml
+@@ -191,6 +191,8 @@
+     <string name="backlight_summary_enabled">An comas</string>
+     <string name="disable_navkeys_title">Cuir an comas bàr seòladaireachd air an sgrìn</string>
+     <string name="disable_navkeys_summary">Cuir an comas bàr seòladaireachd air an sgrìn is cuir à comas putanan bathair-chruaidh</string>
++    <string name="navbar_keep_home_key_title">Cùm putan na dachaigh</string>
++    <string name="navbar_keep_home_key_summary">Obraichidh putan na dachaigh bathair-chruaidh fhathast còmhla ris a’ bhàr seòladaireachd air an sgrìn</string>
+     <string name="swap_capacitive_keys_title">Iomlaid na prìomh-phutanan</string>
+     <string name="swap_capacitive_keys_summary">Cuir am putan “O chionn goirid” ’s am putan “Air ais” an àite càch a chèile</string>
+     <string name="navigation_bar_category">Bàr na seòladaireachd</string>
+diff --git a/res/values-gl/strings.xml b/res/values-gl/strings.xml
+index b6ee382..1797c3b 100644
+--- a/res/values-gl/strings.xml
++++ b/res/values-gl/strings.xml
+@@ -191,6 +191,8 @@
+     <string name="backlight_summary_enabled">Habilitar</string>
+     <string name="disable_navkeys_title">Habilitar barra de navegación</string>
+     <string name="disable_navkeys_summary">Habilitar a barra de navegación na pantalla e deshabilitar os botóns físicos</string>
++    <string name="navbar_keep_home_key_title">Manter o botón principal</string>
++    <string name="navbar_keep_home_key_summary">O botón principal físico segue funcionando xunto coa barra de navegación na pantalla</string>
+     <string name="swap_capacitive_keys_title">Cambiar botóns</string>
+     <string name="swap_capacitive_keys_summary">Cambiar a orde dos botóns Recente e Atrás</string>
+     <string name="navigation_bar_category">Barra de navegación</string>
+diff --git a/res/values-hr/strings.xml b/res/values-hr/strings.xml
+index 91c4210..33da9ee 100644
+--- a/res/values-hr/strings.xml
++++ b/res/values-hr/strings.xml
+@@ -183,6 +183,8 @@
+     <string name="backlight_summary_enabled">Omogućeno</string>
+     <string name="disable_navkeys_title">Omogući zaslonsku navigacijsku traku</string>
+     <string name="disable_navkeys_summary">Omogućite zaslonsku navigacijsku traku i onemogućite hardverske tipke</string>
++    <string name="navbar_keep_home_key_title">Zadrži tipku za početni zaslon</string>
++    <string name="navbar_keep_home_key_summary">Hardverska tipka za početni zaslon i dalje radi uz zaslonsku navigacijsku traku</string>
+     <string name="swap_capacitive_keys_title">Zamijeni kapacitivne tipke</string>
+     <string name="swap_capacitive_keys_summary">Zamijeni redoslijed tipki prikaz nedavnih aplikacija i natrag</string>
+     <string name="navigation_bar_category">Navigacijska traka</string>
+diff --git a/res/values-hu/strings.xml b/res/values-hu/strings.xml
+index b083f05..af6a3a3 100644
+--- a/res/values-hu/strings.xml
++++ b/res/values-hu/strings.xml
+@@ -212,6 +212,8 @@
+     <string name="backlight_summary_enabled">Engedélyezve</string>
+     <string name="disable_navkeys_title">Navigációs sáv engedélyezése</string>
+     <string name="disable_navkeys_summary">Navigációs sáv engedélyezése és a hardveres gombok letiltása</string>
++    <string name="navbar_keep_home_key_title">Kezdőgomb megtartása</string>
++    <string name="navbar_keep_home_key_summary">A hardveres kezdőgomb a képernyőn lévő navigációs sáv mellett is működik</string>
+     <string name="swap_capacitive_keys_title">A kapacitív gombok felcserélése</string>
+     <string name="swap_capacitive_keys_summary">Az Előzmények és a Vissza gomb sorrendjének felcserélése</string>
+     <string name="navigation_bar_category">Navigációs sáv</string>
+diff --git a/res/values-in/strings.xml b/res/values-in/strings.xml
+index 6e5928f..56f074e 100644
+--- a/res/values-in/strings.xml
++++ b/res/values-in/strings.xml
+@@ -205,6 +205,8 @@
+     <string name="backlight_summary_enabled">Dihidupkan</string>
+     <string name="disable_navkeys_title">Aktifkan navigasi pada layar</string>
+     <string name="disable_navkeys_summary">Aktifkan layar navigasi bar dan menonaktifkan tombol pada perangkat keras</string>
++    <string name="navbar_keep_home_key_title">Pertahankan tombol home</string>
++    <string name="navbar_keep_home_key_summary">Tombol home perangkat keras tetap berfungsi bersama bilah navigasi di layar</string>
+     <string name="swap_capacitive_keys_title">Tukar tombol kapasitif</string>
+     <string name="swap_capacitive_keys_summary">Tukar urutan tombol ringkasan aplikasi dan tombol kembali</string>
+     <string name="navigation_bar_category">Bar Navigasi</string>
+diff --git a/res/values-is/strings.xml b/res/values-is/strings.xml
+index 79e8882..08b77c6 100644
+--- a/res/values-is/strings.xml
++++ b/res/values-is/strings.xml
+@@ -198,6 +198,8 @@
+     <string name="backlight_summary_enabled">Virkt</string>
+     <string name="disable_navkeys_title">Virkja leiðsagnarstiku á skjánum</string>
+     <string name="disable_navkeys_summary">Virkja leiðsagnarstiku á skjánum og gera vélbúnaðarhnappa tækisins óvirka</string>
++    <string name="navbar_keep_home_key_title">Halda \'Heim\'-hnappnum</string>
++    <string name="navbar_keep_home_key_summary">\'Heim\'-hnappur tækisins virkar áfram samhliða leiðsagnarstikunni á skjánum</string>
+     <string name="swap_capacitive_keys_title">Víxla snertihnöppum</string>
+     <string name="swap_capacitive_keys_summary">Víxla \'Nýlegt\' og \'Til baka\' hnöppum</string>
+     <string name="navigation_bar_category">Flakkstika</string>
+diff --git a/res/values-it/strings.xml b/res/values-it/strings.xml
+index 7775129..aa8dff3 100644
+--- a/res/values-it/strings.xml
++++ b/res/values-it/strings.xml
+@@ -215,6 +215,8 @@
+     <string name="backlight_summary_enabled">Attivata</string>
+     <string name="disable_navkeys_title">Abilita barra di navigazione su schermo</string>
+     <string name="disable_navkeys_summary">Attiva la barra di navigazione a schermo e disattiva i pulsanti fisici</string>
++    <string name="navbar_keep_home_key_title">Mantieni il tasto Home</string>
++    <string name="navbar_keep_home_key_summary">Il tasto Home fisico continua a funzionare insieme alla barra di navigazione su schermo</string>
+     <string name="swap_capacitive_keys_title">Inverti pulsanti capacitivi</string>
+     <string name="swap_capacitive_keys_summary">Inverti la posizione dei pulsanti \"recenti\" ed \"indietro\" </string>
+     <string name="navigation_bar_category">Barra di navigazione</string>
+diff --git a/res/values-iw/strings.xml b/res/values-iw/strings.xml
+index 7a600ac..a68b517 100644
+--- a/res/values-iw/strings.xml
++++ b/res/values-iw/strings.xml
+@@ -211,6 +211,8 @@
+     <string name="backlight_summary_enabled">מופעל</string>
+     <string name="disable_navkeys_title">הפעל מקשי ניווט על המסך</string>
+     <string name="disable_navkeys_summary">מפעיל את מקשי ניווט על המסך ומשבית מקשים פיזיים</string>
++    <string name="navbar_keep_home_key_title">השאר את מקש הבית</string>
++    <string name="navbar_keep_home_key_summary">מקש הבית הפיזי ממשיך לפעול לצד מקשי הניווט על המסך</string>
+     <string name="swap_capacitive_keys_title">החלפת מיקום מקשי מגע</string>
+     <string name="swap_capacitive_keys_summary">החלפה בין המקשים \"חזור\" ו\"אחרונים\"</string>
+     <string name="navigation_bar_category">סרגל ניווט</string>
+diff --git a/res/values-ja/strings.xml b/res/values-ja/strings.xml
+index 87b4273..8481165 100644
+--- a/res/values-ja/strings.xml
++++ b/res/values-ja/strings.xml
+@@ -225,6 +225,8 @@
+     <string name="backlight_summary_enabled">有効</string>
+     <string name="disable_navkeys_title">スクリーンナビゲーションバーを有効化</string>
+     <string name="disable_navkeys_summary">スクリーンナビゲーションバーを有効にしてハードウェアボタンを無効にする</string>
++    <string name="navbar_keep_home_key_title">ホームボタンを維持</string>
++    <string name="navbar_keep_home_key_summary">スクリーンナビゲーションバーと併せてハードウェアのホームボタンも使用できます</string>
+     <string name="swap_capacitive_keys_title">ハードウェアキーの入れ替え</string>
+     <string name="swap_capacitive_keys_summary">履歴ボタンと戻るボタンの位置を入れ替えます</string>
+     <string name="navigation_bar_category">ナビゲーションバー</string>
+diff --git a/res/values-ka/strings.xml b/res/values-ka/strings.xml
+index 16aa5d0..5f3fdf5 100644
+--- a/res/values-ka/strings.xml
++++ b/res/values-ka/strings.xml
+@@ -208,6 +208,8 @@
+     <string name="backlight_summary_enabled">ჩართული</string>
+     <string name="disable_navkeys_title">სამოძრაო ზოლის გამოჩენა ეკრანზე</string>
+     <string name="disable_navkeys_summary">ეკრანული სამოძრაო ღილაკების ჩართვა და ფიზიკურის გამორთვა</string>
++    <string name="navbar_keep_home_key_title">მთავარი ღილაკის შენარჩუნება</string>
++    <string name="navbar_keep_home_key_summary">ფიზიკური მთავარი ღილაკი ეკრანულ სამოძრაო ზოლთან ერთად აგრძელებს მუშაობას</string>
+     <string name="swap_capacitive_keys_title">შეხებითი ღილაკების შენაცვლება</string>
+     <string name="swap_capacitive_keys_summary">ბოლოებისა და უკუსვლის ღილაკებისთვის ადგილის გაცვლა</string>
+     <string name="navigation_bar_category">სამოძრაო ზოლი</string>
+diff --git a/res/values-kn/strings.xml b/res/values-kn/strings.xml
+index c23ae8f..54c118e 100644
+--- a/res/values-kn/strings.xml
++++ b/res/values-kn/strings.xml
+@@ -180,6 +180,8 @@
+     <string name="backlight_summary_enabled">ಸಶಕ್ತ</string>
+     <string name="disable_navkeys_title">ಪರದೆ ಸಂಚರಣೆಪಟ್ಟಿ ಸಶಕ್ತಿಸು</string>
+     <string name="disable_navkeys_summary">ಪರದೆ ಸಂಚರಣೆಪಟ್ಟಿ ಸಶಕ್ತಿಸಿ, ಯಂತ್ರಾಂಶ ಗುಂಡಿಗಳನ್ನು ಅಶಕ್ತಿಸು</string>
++    <string name="navbar_keep_home_key_title">ತವರು ಗುಂಡಿಯನ್ನು ಉಳಿಸಿಕೊಳ್ಳಿ</string>
++    <string name="navbar_keep_home_key_summary">ಪರದೆ ಸಂಚರಣೆಪಟ್ಟಿಯ ಜೊತೆಗೆ ಯಂತ್ರಾಂಶ ತವರು ಗುಂಡಿಯೂ ಕಾರ್ಯನಿರ್ವಹಿಸುತ್ತದೆ</string>
+     <string name="navigation_bar_category">ಸಂಚರಣಾ ಪಟ್ಟಿ</string>
+     <string name="navigation_bar_left_summary">ನೆಲಗಾಣ್ಕೆ ರೀತಿಯಲ್ಲಿ, ಸಂಚರಣಾ ಪಟ್ಟಿಯನ್ನು ಪರದೆಯ ಎಡಬದಿಯಲ್ಲಿಡು</string>
+     <string name="navigation_bar_home_long_press_title">ತವರು ದೀರ್ಘವತ್ತು ಕ್ರಿಯೆ</string>
+diff --git a/res/values-ko/strings.xml b/res/values-ko/strings.xml
+index 705f287..f13566c 100644
+--- a/res/values-ko/strings.xml
++++ b/res/values-ko/strings.xml
+@@ -209,6 +209,8 @@
+     <string name="backlight_summary_enabled">사용</string>
+     <string name="disable_navkeys_title">온스크린 내비게이션 바 사용</string>
+     <string name="disable_navkeys_summary">온스크린 내비게이션 바를 활성화하고 하드웨어 버튼을 비활성화합니다</string>
++    <string name="navbar_keep_home_key_title">홈 버튼 유지</string>
++    <string name="navbar_keep_home_key_summary">온스크린 내비게이션 바와 함께 하드웨어 홈 버튼도 계속 작동합니다</string>
+     <string name="swap_capacitive_keys_title">터치 버튼 스왑</string>
+     <string name="swap_capacitive_keys_summary">최근 앱 버튼과 뒤로 버튼의 위치를 바꾸기</string>
+     <string name="navigation_bar_category">내비게이션 바</string>
+diff --git a/res/values-mk/strings.xml b/res/values-mk/strings.xml
+index 048e1cc..3581d69 100644
+--- a/res/values-mk/strings.xml
++++ b/res/values-mk/strings.xml
+@@ -172,6 +172,8 @@
+     <string name="backlight_summary_enabled">Овозможено</string>
+     <string name="disable_navkeys_title">Овозможи лента за навигација на екранот</string>
+     <string name="disable_navkeys_summary">Овозможи лента за навигација на екранот и оневозможете ги хардверските копчиња</string>
++    <string name="navbar_keep_home_key_title">Задржи го копчето за почеток</string>
++    <string name="navbar_keep_home_key_summary">Хардверското копче за почеток продолжува да работи заедно со лентата за навигација на екранот</string>
+     <string name="navigation_bar_category">Навигациска лента</string>
+     <string name="navigation_bar_left_summary">Ставете ја лентата за навигација на левата страна на екранот во режим на пејзаж</string>
+     <string name="navigation_bar_home_long_press_title">Акција за долго притискање на домашно копче</string>
+diff --git a/res/values-nb/strings.xml b/res/values-nb/strings.xml
+index d778bb8..2847939 100644
+--- a/res/values-nb/strings.xml
++++ b/res/values-nb/strings.xml
+@@ -172,6 +172,8 @@
+     <string name="backlight_summary_enabled">Aktivert</string>
+     <string name="disable_navkeys_title">Aktiver navigasjonsfelt på skjermen</string>
+     <string name="disable_navkeys_summary">Aktiverer navigasjonsfelt på skjermen og deaktiverer de fysiske knappene</string>
++    <string name="navbar_keep_home_key_title">Behold Hjem-knappen</string>
++    <string name="navbar_keep_home_key_summary">Den fysiske Hjem-knappen virker fortsatt sammen med navigasjonsfeltet på skjermen</string>
+     <string name="navigation_bar_category">Navigasjonsfelt</string>
+     <string name="navigation_bar_left_summary">Plasser navigasjonsfeltet til venstre på skjermen i liggende modus</string>
+     <string name="navigation_bar_home_long_press_title">Hjem langt trykk handling</string>
+diff --git a/res/values-nl/strings.xml b/res/values-nl/strings.xml
+index e367083..b87289a 100644
+--- a/res/values-nl/strings.xml
++++ b/res/values-nl/strings.xml
+@@ -206,6 +206,8 @@
+     <string name="backlight_summary_enabled">Ingeschakeld</string>
+     <string name="disable_navkeys_title">On-screen navigatiebalk inschakelen</string>
+     <string name="disable_navkeys_summary">On-screen navigatiebalk inschakelen en hardware-knoppen uitschakelen</string>
++    <string name="navbar_keep_home_key_title">Thuisknop behouden</string>
++    <string name="navbar_keep_home_key_summary">De hardware-thuisknop blijft werken naast de on-screen navigatiebalk</string>
+     <string name="swap_capacitive_keys_title">Aanraakknoppen omdraaien</string>
+     <string name="swap_capacitive_keys_summary">Recente apps- en terugknop omwisselen</string>
+     <string name="navigation_bar_category">Navigatiebalk</string>
+diff --git a/res/values-nn-rNO/strings.xml b/res/values-nn-rNO/strings.xml
+index 664e175..09a2e8f 100644
+--- a/res/values-nn-rNO/strings.xml
++++ b/res/values-nn-rNO/strings.xml
+@@ -211,6 +211,8 @@
+     <string name="backlight_summary_enabled">På</string>
+     <string name="disable_navkeys_title">Bruk navigasjonsfelt på skjermen</string>
+     <string name="disable_navkeys_summary">Slå på navigasjonsfeltet på skjermen og slå av dei fysiske knappane</string>
++    <string name="navbar_keep_home_key_title">Behald heimknappen</string>
++    <string name="navbar_keep_home_key_summary">Den fysiske heimknappen verkar framleis saman med navigasjonsfeltet på skjermen</string>
+     <string name="swap_capacitive_keys_title">Byt om på dei kapasitive knappane</string>
+     <string name="swap_capacitive_keys_summary">Byt om på rekkjefølgja til oversikts- og tilbakeknappen</string>
+     <string name="navigation_bar_category">Navigasjonsfelt</string>
+diff --git a/res/values-pl/strings.xml b/res/values-pl/strings.xml
+index a11d3b2..f16864b 100644
+--- a/res/values-pl/strings.xml
++++ b/res/values-pl/strings.xml
+@@ -232,6 +232,8 @@
+     <string name="backlight_summary_enabled">Włączono</string>
+     <string name="disable_navkeys_title">Włącz ekranowy pasek nawigacji</string>
+     <string name="disable_navkeys_summary">Włącz ekranowy pasek nawigacji i wyłącz przyciski sprzętowe</string>
++    <string name="navbar_keep_home_key_title">Zachowaj przycisk \"Ekran główny\"</string>
++    <string name="navbar_keep_home_key_summary">Sprzętowy przycisk \"Ekran główny\" nadal działa razem z ekranowym paskiem nawigacji</string>
+     <string name="swap_capacitive_keys_title">Zamień miejscami przyciski pojemnościowe</string>
+     <string name="swap_capacitive_keys_summary">Zamień miejscami przyciski: Ostatnio uruchomionych aplikacji z Wstecz</string>
+     <string name="navigation_bar_category">Pasek nawigacji</string>
+diff --git a/res/values-pt-rBR/strings.xml b/res/values-pt-rBR/strings.xml
+index 65e95a5..e5ac293 100644
+--- a/res/values-pt-rBR/strings.xml
++++ b/res/values-pt-rBR/strings.xml
+@@ -210,6 +210,8 @@
+     <string name="backlight_summary_enabled">Ativado</string>
+     <string name="disable_navkeys_title">Ativar barra de navegação na tela</string>
+     <string name="disable_navkeys_summary">Ativar barra de navegação na tela e desativar botões físicos</string>
++    <string name="navbar_keep_home_key_title">Manter o botão de início</string>
++    <string name="navbar_keep_home_key_summary">O botão de início físico continua funcionando junto com a barra de navegação na tela</string>
+     <string name="swap_capacitive_keys_title">Inverter botões capacitivos</string>
+     <string name="swap_capacitive_keys_summary">Trocar a ordem dos botões de recentes e de voltar</string>
+     <string name="navigation_bar_category">Barra de navegação</string>
+diff --git a/res/values-pt-rPT/strings.xml b/res/values-pt-rPT/strings.xml
+index bca3df4..ea2f1f8 100644
+--- a/res/values-pt-rPT/strings.xml
++++ b/res/values-pt-rPT/strings.xml
+@@ -232,6 +232,8 @@
+     <string name="backlight_summary_enabled">Ativada</string>
+     <string name="disable_navkeys_title">Ativar os botões virtuais</string>
+     <string name="disable_navkeys_summary">Ativar os botões virtuais e desativar os botões físicos</string>
++    <string name="navbar_keep_home_key_title">Manter o botão Página Inicial</string>
++    <string name="navbar_keep_home_key_summary">O botão Página Inicial físico continua a funcionar juntamente com os botões virtuais</string>
+     <string name="swap_capacitive_keys_title">Inverter botões</string>
+     <string name="swap_capacitive_keys_summary">Inverter a ordem dos botões de Visão geral e Anterior</string>
+     <string name="navigation_bar_category">Barra de navegação</string>
+diff --git a/res/values-ro/strings.xml b/res/values-ro/strings.xml
+index a9e91ed..81667c1 100644
+--- a/res/values-ro/strings.xml
++++ b/res/values-ro/strings.xml
+@@ -232,6 +232,8 @@
+     <string name="backlight_summary_enabled">Activat</string>
+     <string name="disable_navkeys_title">Activare bară de navigare pe ecran</string>
+     <string name="disable_navkeys_summary">Activare bara de navigare pe ecran și dezactivează butoanele hardware</string>
++    <string name="navbar_keep_home_key_title">Păstrează butonul Acasă</string>
++    <string name="navbar_keep_home_key_summary">Butonul Acasă fizic continuă să funcționeze alături de bara de navigare pe ecran</string>
+     <string name="swap_capacitive_keys_title">Interschimbă butoanele capacitive</string>
+     <string name="swap_capacitive_keys_summary">Interschimbă ordinea butoanelor Recente și Înapoi</string>
+     <string name="navigation_bar_category">Bară de navigare</string>
+diff --git a/res/values-ru/strings.xml b/res/values-ru/strings.xml
+index 6e0ec6a..0f305a6 100644
+--- a/res/values-ru/strings.xml
++++ b/res/values-ru/strings.xml
+@@ -223,6 +223,8 @@
+     <string name="backlight_summary_enabled">Включена</string>
+     <string name="disable_navkeys_title">Включение экранной панели навигации</string>
+     <string name="disable_navkeys_summary">Включить экранную панель навигации и отключить аппаратные кнопки</string>
++    <string name="navbar_keep_home_key_title">Сохранить кнопку «Домой»</string>
++    <string name="navbar_keep_home_key_summary">Аппаратная кнопка «Домой» продолжает работать вместе с экранной панелью навигации</string>
+     <string name="swap_capacitive_keys_title">Поменять местами сенсорные кнопки</string>
+     <string name="swap_capacitive_keys_summary">Поменять местами кнопки Недавние и Назад</string>
+     <string name="navigation_bar_category">Панель навигации</string>
+diff --git a/res/values-sc-rIT/strings.xml b/res/values-sc-rIT/strings.xml
+index de7d054..9ec7a99 100644
+--- a/res/values-sc-rIT/strings.xml
++++ b/res/values-sc-rIT/strings.xml
+@@ -208,6 +208,8 @@
+     <string name="backlight_summary_enabled">Abilitadu</string>
+     <string name="disable_navkeys_title">Abilita sa barra de navigatzione in s\'ischermu</string>
+     <string name="disable_navkeys_summary">Abilita sa barra de navigatzione un s\'ischermu e disativa is butones fìsicos</string>
++    <string name="navbar_keep_home_key_title">Mantène su butone pàgina printzipale</string>
++    <string name="navbar_keep_home_key_summary">Su butone pàgina printzipale fìsicu sighit a funtzionare paris cun sa barra de navigatzione in s\'ischermu</string>
+     <string name="swap_capacitive_keys_title">Cuncàmbia is butones capatzitivos</string>
+     <string name="swap_capacitive_keys_summary">Cuncàmbia s\'òrdine de is butones reghente e a coa</string>
+     <string name="navigation_bar_category">Barra de navigatzione</string>
+diff --git a/res/values-sk/strings.xml b/res/values-sk/strings.xml
+index 061f53a..6d32f74 100644
+--- a/res/values-sk/strings.xml
++++ b/res/values-sk/strings.xml
+@@ -188,6 +188,8 @@
+     <string name="backlight_summary_enabled">Použiť</string>
+     <string name="disable_navkeys_title">Navigačný panel na obrazovke</string>
+     <string name="disable_navkeys_summary">Povoliť navigačný panel na obrazovke a zakázať hardvérové tlačidlá</string>
++    <string name="navbar_keep_home_key_title">Ponechať tlačidlo Domov</string>
++    <string name="navbar_keep_home_key_summary">Hardvérové tlačidlo Domov funguje aj s navigačným panelom na obrazovke</string>
+     <string name="swap_capacitive_keys_title">Prehodiť kapacitné tlačidlá</string>
+     <string name="swap_capacitive_keys_summary">Vymeniť poradie tlačidiel Nedávne a Späť</string>
+     <string name="navigation_bar_category">Navigačný panel</string>
+diff --git a/res/values-sl/strings.xml b/res/values-sl/strings.xml
+index e92cb45..5c7efde 100644
+--- a/res/values-sl/strings.xml
++++ b/res/values-sl/strings.xml
+@@ -232,6 +232,8 @@
+     <string name="backlight_summary_enabled">Omogočena</string>
+     <string name="disable_navkeys_title">Omogoči vrstico za krmarjenje na zaslonu</string>
+     <string name="disable_navkeys_summary">Omogoči vrstico za krmarjenje na zaslonu in onemogoči fizične gumbe</string>
++    <string name="navbar_keep_home_key_title">Ohrani gumb Domov</string>
++    <string name="navbar_keep_home_key_summary">Fizični gumb Domov deluje tudi skupaj z vrstico za krmarjenje na zaslonu</string>
+     <string name="swap_capacitive_keys_title">Zamenjaj kapacitivne gumbe</string>
+     <string name="swap_capacitive_keys_summary">Zamenjaj vrstni red gumbov nedavno in nazaj</string>
+     <string name="navigation_bar_category">Vrstica za krmarjenje</string>
+diff --git a/res/values-sq/strings.xml b/res/values-sq/strings.xml
+index 95d18f4..c7d2484 100644
+--- a/res/values-sq/strings.xml
++++ b/res/values-sq/strings.xml
+@@ -209,6 +209,8 @@
+     <string name="backlight_summary_enabled">I aktivizuar</string>
+     <string name="disable_navkeys_title">Aktivizo shiritin e lundrimit në ekran</string>
+     <string name="disable_navkeys_summary">Aktivizo shiritin e lundrimit në ekran dhe çaktivizo butonat fizikë</string>
++    <string name="navbar_keep_home_key_title">Mbaj butonin Home</string>
++    <string name="navbar_keep_home_key_summary">Butoni fizik Home vazhdon të funksionojë së bashku me shiritin e lundrimit në ekran</string>
+     <string name="swap_capacitive_keys_title">Këmbe butonat kondensues</string>
+     <string name="swap_capacitive_keys_summary">Ndërroni rendin e butonave Të Fundit dhe Mbrapa</string>
+     <string name="navigation_bar_category">Shiriti i lundrimit</string>
+diff --git a/res/values-sr/strings.xml b/res/values-sr/strings.xml
+index c79d1a9..02542f2 100644
+--- a/res/values-sr/strings.xml
++++ b/res/values-sr/strings.xml
+@@ -182,6 +182,8 @@
+     <string name="backlight_summary_enabled">Омогућено</string>
+     <string name="disable_navkeys_title">Навигациона трака на екрану</string>
+     <string name="disable_navkeys_summary">Омогућите навигациону траку на екрану и онемогућите хардверску дугмад.</string>
++    <string name="navbar_keep_home_key_title">Задржи дугме „Почетна“</string>
++    <string name="navbar_keep_home_key_summary">Хардверско дугме „Почетна“ наставља да ради уз навигациону траку на екрану</string>
+     <string name="navigation_bar_category">Навигациона трака</string>
+     <string name="navigation_bar_left_summary">Поставља навигациону траку слева у водоравном режиму.</string>
+     <string name="navigation_bar_home_long_press_title">Дуги притисак на дугме „Почетна“</string>
+diff --git a/res/values-sv/strings.xml b/res/values-sv/strings.xml
+index c2563cd..1af4096 100644
+--- a/res/values-sv/strings.xml
++++ b/res/values-sv/strings.xml
+@@ -205,6 +205,8 @@
+     <string name="backlight_summary_enabled">Aktiverad</string>
+     <string name="disable_navkeys_title">Aktivera navigeringsfält på skärmen</string>
+     <string name="disable_navkeys_summary">Aktivera navigeringsfält på skärmen och inaktivera hårdvaruknappar</string>
++    <string name="navbar_keep_home_key_title">Behåll hemknappen</string>
++    <string name="navbar_keep_home_key_summary">Den fysiska hemknappen fungerar fortfarande tillsammans med navigeringsfältet på skärmen</string>
+     <string name="swap_capacitive_keys_title">Byt kapacitiva knappar</string>
+     <string name="swap_capacitive_keys_summary">Byt ordning på senaste- och tillbakaknapparna</string>
+     <string name="navigation_bar_category">Navigeringsfält</string>
+diff --git a/res/values-th/strings.xml b/res/values-th/strings.xml
+index 2d3fa27..f24ab49 100644
+--- a/res/values-th/strings.xml
++++ b/res/values-th/strings.xml
+@@ -185,6 +185,8 @@
+     <string name="backlight_summary_enabled">เปิดใช้งาน</string>
+     <string name="disable_navkeys_title">เปิดใช้งานแถบนำทางบนหน้าจอ</string>
+     <string name="disable_navkeys_summary">เปิดใช้งานแถบนำทางบนหน้าจอและปิดการใช้งานปุ่มฮาร์ดแวร์</string>
++    <string name="navbar_keep_home_key_title">คงปุ่มหน้าหลักไว้</string>
++    <string name="navbar_keep_home_key_summary">ปุ่มหน้าหลักฮาร์ดแวร์ยังคงใช้งานได้ร่วมกับแถบนำทางบนหน้าจอ</string>
+     <string name="swap_capacitive_keys_title">สลับปุ่มสัมผัส</string>
+     <string name="swap_capacitive_keys_summary">สลับตำแหน่งของปุ่มรายการล่าสุดและปุ่มย้อนกลับ</string>
+     <string name="navigation_bar_category">แถบนำทาง</string>
+diff --git a/res/values-tr/strings.xml b/res/values-tr/strings.xml
+index b1e67c8..4234b2a 100644
+--- a/res/values-tr/strings.xml
++++ b/res/values-tr/strings.xml
+@@ -208,6 +208,8 @@
+     <string name="backlight_summary_enabled">Etkin</string>
+     <string name="disable_navkeys_title">Gezinme çubuğunu etkinleştir</string>
+     <string name="disable_navkeys_summary">Ekranda gezinme çubuğunu etkinleştirin ve donanım düğmelerini devre dışı bırakın</string>
++    <string name="navbar_keep_home_key_title">Ana ekran tuşunu koru</string>
++    <string name="navbar_keep_home_key_summary">Donanım ana ekran tuşu, ekrandaki gezinme çubuğuyla birlikte çalışmaya devam eder</string>
+     <string name="swap_capacitive_keys_title">Kapasitif tuşları değiştir</string>
+     <string name="swap_capacitive_keys_summary">Son kullanılanlar ve geri tuşlarının yerini değiştirin</string>
+     <string name="navigation_bar_category">Gezinme çubuğu</string>
+diff --git a/res/values-ug/strings.xml b/res/values-ug/strings.xml
+index 8d1776b..74c0f1c 100644
+--- a/res/values-ug/strings.xml
++++ b/res/values-ug/strings.xml
+@@ -232,6 +232,8 @@
+     <string name="backlight_summary_enabled">قوزغىتىلغان</string>
+     <string name="disable_navkeys_title">ئېكراندىكى يولباشچى بالداقنى قوزغات</string>
+     <string name="disable_navkeys_summary">ئېكراندىكى يولباشچى بالداقنى قوزغىتىپ قاتتىق دېتال توپچىنى چەكلەيدۇ</string>
++    <string name="navbar_keep_home_key_title">باش ئېكران توپچىسىنى ساقلاش</string>
++    <string name="navbar_keep_home_key_summary">قاتتىق دېتال باش ئېكران توپچىسى ئېكراندىكى يولباشچى بالداق بىلەن بىللە ئىشلەۋېرىدۇ</string>
+     <string name="swap_capacitive_keys_title">توپچە ئالماشتۇر</string>
+     <string name="swap_capacitive_keys_summary">يېقىندا ئىشلەتكەن ۋە قايت توپچىنىڭ تەرتىپىنى ئالماشتۇرىدۇ</string>
+     <string name="navigation_bar_category">يولباشچى بالداق</string>
+diff --git a/res/values-uk/strings.xml b/res/values-uk/strings.xml
+index 873cbea..cc7deb9 100644
+--- a/res/values-uk/strings.xml
++++ b/res/values-uk/strings.xml
+@@ -179,6 +179,8 @@
+     <string name="backlight_summary_enabled">Увімкнено</string>
+     <string name="disable_navkeys_title">Увімкнути екранну панель навігації</string>
+     <string name="disable_navkeys_summary">Увімкнути екранну панель навігації і вимкнути апаратні кнопки</string>
++    <string name="navbar_keep_home_key_title">Залишити кнопку «Додому»</string>
++    <string name="navbar_keep_home_key_summary">Апаратна кнопка «Додому» працює разом з екранною панеллю навігації</string>
+     <string name="navigation_bar_category">Панель навігації</string>
+     <string name="navigation_bar_left_summary">Показувати панель навігації зліва в альбомній орієнтації</string>
+     <string name="navigation_bar_back_long_press_title">Затиснення «Назад»</string>
+diff --git a/res/values-vi/strings.xml b/res/values-vi/strings.xml
+index 8f04c75..58027bb 100644
+--- a/res/values-vi/strings.xml
++++ b/res/values-vi/strings.xml
+@@ -232,6 +232,8 @@
+     <string name="backlight_summary_enabled">Đã bật</string>
+     <string name="disable_navkeys_title">Bật thanh điều hướng trên màn hình</string>
+     <string name="disable_navkeys_summary">Bật thanh điều hướng trên màn hình và tắt các phím cứng</string>
++    <string name="navbar_keep_home_key_title">Giữ phím Trang chính</string>
++    <string name="navbar_keep_home_key_summary">Phím Trang chính vật lý vẫn hoạt động cùng với thanh điều hướng trên màn hình</string>
+     <string name="swap_capacitive_keys_title">Hoán đổi phím</string>
+     <string name="swap_capacitive_keys_summary">Đổi vị trí phím Đa nhiệm và Trở về</string>
+     <string name="navigation_bar_category">Thanh điều hướng</string>
+diff --git a/res/values-zh-rCN/strings.xml b/res/values-zh-rCN/strings.xml
+index ccc6fc9..b6d0d63 100644
+--- a/res/values-zh-rCN/strings.xml
++++ b/res/values-zh-rCN/strings.xml
+@@ -211,6 +211,8 @@
+     <string name="backlight_summary_enabled">已启用</string>
+     <string name="disable_navkeys_title">启用屏幕上的导航栏</string>
+     <string name="disable_navkeys_summary">启用屏幕上导航栏并禁用硬件按钮</string>
++    <string name="navbar_keep_home_key_title">保留 Home 键</string>
++    <string name="navbar_keep_home_key_summary">启用屏幕上的导航栏时，硬件 Home 键仍可使用</string>
+     <string name="swap_capacitive_keys_title">交换电容式按钮</string>
+     <string name="swap_capacitive_keys_summary">交换最近使用与后退按钮的顺序</string>
+     <string name="navigation_bar_category">导航栏</string>
+diff --git a/res/values-zh-rTW/strings.xml b/res/values-zh-rTW/strings.xml
+index bb47b90..20178f2 100644
+--- a/res/values-zh-rTW/strings.xml
++++ b/res/values-zh-rTW/strings.xml
+@@ -206,6 +206,8 @@
+     <string name="backlight_summary_enabled">已啟用</string>
+     <string name="disable_navkeys_title">啟用螢幕上的導覽列</string>
+     <string name="disable_navkeys_summary">啟用螢幕上的導覽列和停用實體按鍵</string>
++    <string name="navbar_keep_home_key_title">保留主畫面鍵</string>
++    <string name="navbar_keep_home_key_summary">啟用螢幕上的導覽列時，實體主畫面鍵仍可使用</string>
+     <string name="swap_capacitive_keys_title">交換實體按鈕</string>
+     <string name="swap_capacitive_keys_summary">交換總覽鍵和返回鍵的順序</string>
+     <string name="navigation_bar_category">導覽列</string>
+diff --git a/res/values/strings.xml b/res/values/strings.xml
+index 955324b..508ebeb 100644
+--- a/res/values/strings.xml
++++ b/res/values/strings.xml
+@@ -289,6 +289,8 @@
+     <!-- Buttons - Enable navbar -->
+     <string name="disable_navkeys_title">Enable on-screen nav bar</string>
+     <string name="disable_navkeys_summary">Enable on-screen navigation bar and disable hardware buttons</string>
++    <string name="navbar_keep_home_key_title">Keep the home button</string>
++    <string name="navbar_keep_home_key_summary">The hardware home button keeps working alongside the on-screen nav bar</string>
+ 
+     <!-- Buttons - Swap capacitive keys -->
+     <string name="swap_capacitive_keys_title">Swap capacitive buttons</string>
+diff --git a/res/xml/button_settings.xml b/res/xml/button_settings.xml
+index 72f2b36..68d0724 100644
+--- a/res/xml/button_settings.xml
++++ b/res/xml/button_settings.xml
+@@ -18,6 +18,13 @@
+         android:summary="@string/disable_navkeys_summary"
+         android:defaultValue="false" />
+ 
++    <!-- Only shown while the on-screen nav bar is on (ButtonSettings) -->
++    <lineageos.preference.LineageSecureSettingSwitchPreference
++        android:key="navbar_keep_home_key"
++        android:title="@string/navbar_keep_home_key_title"
++        android:summary="@string/navbar_keep_home_key_summary"
++        android:defaultValue="false" />
++
+     <SwitchPreferenceCompat
+         android:key="swap_capacitive_keys"
+         android:title="@string/swap_capacitive_keys_title"
+diff --git a/src/org/lineageos/lineageparts/input/ButtonSettings.java b/src/org/lineageos/lineageparts/input/ButtonSettings.java
+index 5ebe253..0cb1029 100644
+--- a/src/org/lineageos/lineageparts/input/ButtonSettings.java
++++ b/src/org/lineageos/lineageparts/input/ButtonSettings.java
+@@ -80,6 +80,7 @@ public class ButtonSettings extends SettingsPreferenceFragment
+     private static final String KEY_VOLUME_WAKE_SCREEN = "volume_wake_screen";
+     private static final String KEY_VOLUME_ANSWER_CALL = "volume_answer_call";
+     private static final String KEY_DISABLE_NAV_KEYS = "disable_nav_keys";
++    private static final String KEY_NAVBAR_KEEP_HOME_KEY = "navbar_keep_home_key";
+     private static final String KEY_NAVIGATION_BACK_LONG_PRESS = "navigation_back_long_press";
+     private static final String KEY_NAVIGATION_HOME_LONG_PRESS = "navigation_home_long_press";
+     private static final String KEY_NAVIGATION_HOME_DOUBLE_TAP = "navigation_home_double_tap";
+@@ -123,6 +124,7 @@ public class ButtonSettings extends SettingsPreferenceFragment
+     private ListPreference mVolumeKeyCursorControl;
+     private SwitchPreferenceCompat mSwapVolumeButtons;
+     private SwitchPreferenceCompat mDisableNavigationKeys;
++    private SwitchPreferenceCompat mNavbarKeepHomeKey;
+     private ListPreference mNavigationBackLongPressAction;
+     private ListPreference mNavigationHomeLongPressAction;
+     private ListPreference mNavigationHomeDoubleTapAction;
+@@ -256,6 +258,15 @@ public class ButtonSettings extends SettingsPreferenceFragment
+         } else {
+             prefScreen.removePreference(mDisableNavigationKeys);
+         }
++
++        // Keep the hardware home button with the nav bar on: needs a home key and a nav bar
++        // that can replace the hardware keys
++        mNavbarKeepHomeKey = findPreference(KEY_NAVBAR_KEEP_HOME_KEY);
++        if (!hasHomeKey || !isKeyDisablerSupported(getActivity())) {
++            prefScreen.removePreference(mNavbarKeepHomeKey);
++            mNavbarKeepHomeKey = null;
++        }
++        updateKeepHomeKeyVisibility();
+         updateDisableNavkeysCategories(mDisableNavigationKeys.isChecked(), /* force */ true);
+ 
+         if (hasPowerKey) {
+@@ -730,7 +741,8 @@ public class ButtonSettings extends SettingsPreferenceFragment
+             enablePreference(mBackLongPressAction, !navbarEnabled);
+         }
+         if (homeCategory != null) {
+-            enablePreference(mHomeAnswerCall, !navbarEnabled);
++            // Answering calls with the home button works if the button was kept
++            enablePreference(mHomeAnswerCall, !navbarEnabled || isHomeKeyKept());
+             enablePreference(mHomeLongPressAction, !navbarEnabled);
+             enablePreference(mHomeDoubleTapAction, !navbarEnabled);
+         }
+@@ -748,6 +760,25 @@ public class ButtonSettings extends SettingsPreferenceFragment
+         }
+     }
+ 
++    /**
++     * Shows the "keep the home button" switch only while the on-screen nav bar is on, the only
++     * case where the hardware home button gets turned off.
++     */
++    private void updateKeepHomeKeyVisibility() {
++        if (mNavbarKeepHomeKey != null) {
++            mNavbarKeepHomeKey.setVisible(mDisableNavigationKeys.isChecked());
++        }
++    }
++
++    /**
++     * Tells whether the user kept the hardware home button working with the nav bar on.
++     *
++     * @return true if the switch exists and is on
++     */
++    private boolean isHomeKeyKept() {
++        return mNavbarKeepHomeKey != null && mNavbarKeepHomeKey.isChecked();
++    }
++
+     private static boolean hasNavigationBar() {
+         boolean hasNavigationBar = false;
+         try {
+@@ -821,12 +852,16 @@ public class ButtonSettings extends SettingsPreferenceFragment
+             }
+             writeDisableNavkeysOption(mDisableNavigationKeys.isChecked());
+             updateDisableNavkeysOption();
++            updateKeepHomeKeyVisibility();
+             updateDisableNavkeysCategories(true, false);
+             mHandler.postDelayed(() -> {
+                 mDisableNavigationKeys.setEnabled(true);
+                 mNavigationPreferencesCat.setEnabled(mDisableNavigationKeys.isChecked());
+                 updateDisableNavkeysCategories(mDisableNavigationKeys.isChecked(), false);
+             }, 1000);
++        } else if (preference == mNavbarKeepHomeKey) {
++            // the switch saves itself; refresh what depends on the home button
++            updateDisableNavkeysCategories(mDisableNavigationKeys.isChecked(), false);
+         } else if (preference == mPowerEndCall) {
+             handleTogglePowerButtonEndsCallPreferenceClick();
+             return true;
+@@ -940,6 +975,10 @@ public class ButtonSettings extends SettingsPreferenceFragment
+                 result.add(KEY_DISABLE_NAV_KEYS);
+             }
+ 
++            if (!isKeyDisablerSupported(context) || !DeviceUtils.hasHomeKey(context)) {
++                result.add(KEY_NAVBAR_KEEP_HOME_KEY);
++            }
++
+             if (!isKeySwapperSupported(context)) {
+                 result.add(KEY_SWAP_CAPACITIVE_KEYS);
+             }
+-- 
+2.55.0
+

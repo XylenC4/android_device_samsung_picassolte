@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 16:10:25 +0100
+Subject: [PATCH 13/15] libc: build libstdc++_vendor for the vendor partition
+ only
+
+Its ramdisk/recovery variants clashed with libstdc++ after the stem change.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ib78e63875f521e891d7c8da5062145cfe0fbba74
+---
+ libc/Android.bp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/libc/Android.bp b/libc/Android.bp
+index d0d4c1781..0a5be025c 100644
+--- a/libc/Android.bp
++++ b/libc/Android.bp
+@@ -2046,6 +2046,11 @@ cc_library_shared {
+     // Old vendor blobs have DT_NEEDED libstdc++.so.
+     stem: "libstdc++",
+     soc_specific: true,
++    // Vendor partition only; other variants would clash with libstdc++.
++    ramdisk_available: false,
++    vendor_ramdisk_available: false,
++    recovery_available: false,
++    native_bridge_supported: false,
+ }
+ 
+ genrule {
+-- 
+2.55.0
+

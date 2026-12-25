@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 01:01:14 +0100
+Subject: [PATCH 38/77] camera2 legacy: Wait up to 10 s for a JPEG
+
+A HAL1 HDR shot (an exposure bracket merged by the camera module before
+the JPEG comes back) can take longer than the 4 s CTS figure on old
+hardware, which made the legacy layer report the capture as failed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I46704452b0921909f14e6f8fb0f49647ff5907db
+---
+ .../android/hardware/camera2/legacy/RequestThreadManager.java | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/core/java/android/hardware/camera2/legacy/RequestThreadManager.java b/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
+index b75229f6d..4ed3b2d87 100644
+--- a/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
++++ b/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
+@@ -81,7 +81,9 @@ public class RequestThreadManager {
+     private static final int MAX_IN_FLIGHT_REQUESTS = 2;
+ 
+     private static final int PREVIEW_FRAME_TIMEOUT = 1000; // ms
+-    private static final int JPEG_FRAME_TIMEOUT = 4000; // ms (same as CTS for API2)
++    // ms. CTS for API2 uses 4000, but a HAL1 HDR shot (an AE bracket merged by the
++    // camera module before the JPEG) can take longer on old hardware.
++    private static final int JPEG_FRAME_TIMEOUT = 10000;
+     private static final int REQUEST_COMPLETE_TIMEOUT = JPEG_FRAME_TIMEOUT;
+ 
+     private static final float ASPECT_RATIO_TOLERANCE = 0.01f;
+-- 
+2.55.0
+

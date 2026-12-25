@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 04:00:18 +0100
+Subject: [PATCH] ThemePicker: Remove unused code
+
+The app was built without R8 and carried all code of its libraries, 43 MB
+of dex. Shrink it, without optimising or obfuscating: 46.9 -> 14.6 MB.
+
+Tested on a Note 3: all pages of both screens show the same views as
+before, and setting a colour, themed icons and a photo as wallpaper on
+both screens work.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: I013675106411758ea39ca1a8ad0185e4107fd232
+---
+ Android.bp | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/Android.bp b/Android.bp
+index 9f87b070..d8570e4b 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -115,8 +115,13 @@ java_defaults {
+ 
+     use_embedded_native_libs: true,
+ 
++    // Only remove unused code: without this the app carries all of Compose, Material and the
++    // other libraries, 43 MB of code of which it uses a quarter.
+     optimize: {
+-        enabled: false,
++        enabled: true,
++        shrink: true,
++        optimize: false,
++        obfuscate: false,
+     },
+     kotlincflags: ["-Xjvm-default=all"],
+     certificate: "",
+-- 
+2.55.0
+

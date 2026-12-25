@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 03:49:33 +0100
+Subject: [PATCH 65/77] camera2 legacy: drop the duplicate
+ OutputConfiguration.isMultiResolution
+
+Android 16 already has a hidden isMultiResolution(); the copy added with
+the shim broke the framework build ("method isMultiResolution() is
+already defined").
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ie005c6cb52f3ebf60ff783dae1757bdd1cbe6326
+(cherry picked from commit f857ba49b4a4efb6c043344f4d2a9143b78c9b2a)
+---
+ .../android/hardware/camera2/params/OutputConfiguration.java | 5 -----
+ 1 file changed, 5 deletions(-)
+
+diff --git a/core/java/android/hardware/camera2/params/OutputConfiguration.java b/core/java/android/hardware/camera2/params/OutputConfiguration.java
+index f94355c2b..630430c82 100644
+--- a/core/java/android/hardware/camera2/params/OutputConfiguration.java
++++ b/core/java/android/hardware/camera2/params/OutputConfiguration.java
+@@ -1247,11 +1247,6 @@ public final class OutputConfiguration implements Parcelable {
+         return (mPhysicalCameraId != null);
+     }
+ 
+-    /** @hide */
+-    public boolean isMultiResolution() {
+-        return mIsMultiResolution;
+-    }
+-
+     /**
+      * Check if this configuration has deferred configuration.
+      *
+-- 
+2.55.0
+

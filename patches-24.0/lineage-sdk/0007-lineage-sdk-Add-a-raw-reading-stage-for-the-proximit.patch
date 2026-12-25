@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 04:00:57 +0100
+Subject: [PATCH 7/8] lineage-sdk: Add a raw reading stage for the proximity
+ check on wake
+
+config_proximityCheckOnWakeRawNode / ..RawNearThreshold: when the
+proximity sensor only reports near/far, its near threshold is usually
+tuned for gestures (hand wave, pocket) and blocks wake-ups from a hand
+several centimetres away. With these set, the wake check reads the raw
+value from the node when the sensor says near and only blocks at or
+above the threshold. Empty node (the default) keeps the old behaviour.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I3e9be7c975b824a5c3064dfc88b7f65316f54c31
+---
+ lineage/res/res/values/config.xml  | 9 +++++++++
+ lineage/res/res/values/symbols.xml | 4 ++++
+ 2 files changed, 13 insertions(+)
+
+diff --git a/lineage/res/res/values/config.xml b/lineage/res/res/values/config.xml
+index a9366774..4cd0fcdb 100644
+--- a/lineage/res/res/values/config.xml
++++ b/lineage/res/res/values/config.xml
+@@ -11,6 +11,15 @@
+     <integer name="config_proximityCheckTimeout">250</integer>
+     <bool name="config_proximityCheckOnWakeEnabledByDefault">false</bool>
+ 
++    <!-- Optional second stage of the proximity check on wake, for sensors that report only
++         near/far: when the sensor reports "near", read this node (e.g. a sysfs file holding the
++         raw reflection value as a decimal number) and block the wake-up only if the value is at
++         least config_proximityCheckOnWakeRawNearThreshold. This lets the wake check require an
++         object closer than the sensor's own near threshold, which stays tuned for gestures.
++         Leave the node empty to trust the sensor's near/far. -->
++    <string name="config_proximityCheckOnWakeRawNode" translatable="false"></string>
++    <integer name="config_proximityCheckOnWakeRawNearThreshold">0</integer>
++
+     <!-- Default values for status bar DT2S gesture -->
+     <bool name="config_dt2sGestureAvailable">true</bool>
+     <bool name="config_dt2sGestureEnabledByDefault">true</bool>
+diff --git a/lineage/res/res/values/symbols.xml b/lineage/res/res/values/symbols.xml
+index 6b885ff0..7796a2b0 100644
+--- a/lineage/res/res/values/symbols.xml
++++ b/lineage/res/res/values/symbols.xml
+@@ -20,6 +20,10 @@
+     <!-- Proximity check on screen on default -->
+     <java-symbol type="bool" name="config_proximityCheckOnWakeEnabledByDefault" />
+ 
++    <!-- Proximity check on screen on: raw reading second stage -->
++    <java-symbol type="string" name="config_proximityCheckOnWakeRawNode" />
++    <java-symbol type="integer" name="config_proximityCheckOnWakeRawNearThreshold" />
++
+     <!-- Status bar DT2S gesture -->
+     <java-symbol type="bool" name="config_dt2sGestureAvailable" />
+     <java-symbol type="bool" name="config_dt2sGestureEnabledByDefault" />
+-- 
+2.55.0
+

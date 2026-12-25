@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 02:14:18 +0100
+Subject: [PATCH 74/77] camera2 legacy: Offer 60 frames per second
+
+The range of the Galaxy Note 3's back camera (7-120 fps) covers it, and the
+recording stream of the HAL delivers it: 59.8 fps in 1080p.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: Ic4b3a0c315f15be6b0708e92d5e984efbf8e9e86
+(cherry picked from commit df0202ae7ae25ad1def98552820a35515589dfa6)
+---
+ .../android/hardware/camera2/legacy/LegacyMetadataMapper.java   | 1 +
+ .../android/hardware/camera2/legacy/LegacyRequestMapper.java    | 2 +-
+ 2 files changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/core/java/android/hardware/camera2/legacy/LegacyMetadataMapper.java b/core/java/android/hardware/camera2/legacy/LegacyMetadataMapper.java
+index 8e15138c6..0bf3687ce 100644
+--- a/core/java/android/hardware/camera2/legacy/LegacyMetadataMapper.java
++++ b/core/java/android/hardware/camera2/legacy/LegacyMetadataMapper.java
+@@ -468,6 +468,7 @@ public class LegacyMetadataMapper {
+             // many HAL1 cameras list a single variable range (Galaxy Note 3: 7-120 fps back,
+             // 7-30 fps front), which left them no video frame rate at all. Advertise the
+             // standard rates that a HAL range covers; LegacyRequestMapper passes them through.
++            // The recording stream really delivers them, 60 as well.
+             for (int fps : LegacyRequestMapper.STANDARD_FIXED_FPS) {
+                 if (LegacyRequestMapper.isFixedFpsCovered(p, fps)) {
+                     addRangeIfMissing(ranges, Range.create(fps, fps));
+diff --git a/core/java/android/hardware/camera2/legacy/LegacyRequestMapper.java b/core/java/android/hardware/camera2/legacy/LegacyRequestMapper.java
+index f4627b322..f3ab23ead 100644
+--- a/core/java/android/hardware/camera2/legacy/LegacyRequestMapper.java
++++ b/core/java/android/hardware/camera2/legacy/LegacyRequestMapper.java
+@@ -74,7 +74,7 @@ public class LegacyRequestMapper {
+      * fps ranges covers N (see LegacyMetadataMapper); requests for them pass through as
+      * preview-fps-range N000,N000, which QCamera-based HALs accept inside a listed range.
+      */
+-    static final int[] STANDARD_FIXED_FPS = {15, 24, 30};
++    static final int[] STANDARD_FIXED_FPS = {15, 24, 30, 60};
+ 
+     /**
+      * Whether a fixed frame rate lies inside one of the HAL's preview fps ranges.
+-- 
+2.55.0
+

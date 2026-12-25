@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Wunder Wungiel <dredlok706@proton.me>
+Date: Tue, 17 Nov 2026 10:49:04 +0100
+Subject: [PATCH 24/35] renderengine: skia: Allow enabling Ganesh driver
+ workarounds
+
+RenderEngine disables Skia's driver correctness workarounds. On legacy
+ES3 drivers that only expose GL_OES_EGL_image_external (no _essl3
+variant), such as the Adreno 330, Skia enables external texture support
+only through such a workaround (skbug.com/7713), so every external-OES
+buffer fails to wrap and RenderEngine aborts. These drivers also reject
+the _essl3 extension directive in ESSL3 shaders, so client-composited
+external layers are dropped (invisible popups, flicker on transitions).
+
+Add ro.renderengine.skia.driver_workarounds (default false). When set,
+keep Skia's driver workarounds enabled and prefer ESSL 1.00 for
+external images.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I7523dc5681e0dc44d1fd6f57f7b92402f6ee6c9c
+---
+ libs/renderengine/skia/compat/GaneshGpuContext.cpp | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/libs/renderengine/skia/compat/GaneshGpuContext.cpp b/libs/renderengine/skia/compat/GaneshGpuContext.cpp
+index d163a14b2e..3044a39b47 100644
+--- a/libs/renderengine/skia/compat/GaneshGpuContext.cpp
++++ b/libs/renderengine/skia/compat/GaneshGpuContext.cpp
+@@ -16,6 +16,8 @@
+ 
+ #include "GaneshGpuContext.h"
+ 
++#include <android-base/properties.h>
++
+ #include <include/core/SkImageInfo.h>
+ #include <include/core/SkSurface.h>
+ #include <include/core/SkTraceMemoryDump.h>
+@@ -41,7 +43,17 @@ namespace android::renderengine::skia {
+ namespace {
+ static GrContextOptions ganeshOptions(GrContextOptions::PersistentCache& skSLCacheMonitor) {
+     GrContextOptions options;
+-    options.fDisableDriverCorrectnessWorkarounds = true;
++    // Skia's driver correctness workarounds are off by default here. Some legacy
++    // drivers need them for basic functionality, e.g. ES3 drivers that advertise
++    // only GL_OES_EGL_image_external (not _essl3): Skia enables external texture
++    // support for those through a workaround (skbug.com/7713). Without it every
++    // external-OES buffer fails to wrap and RenderEngine aborts. Some of those
++    // drivers (e.g. Adreno 3xx) also reject the _essl3 extension directive that
++    // the workaround adds to ESSL3 shaders, so fall back to ESSL 1.00 there.
++    const bool driverWorkarounds =
++            android::base::GetBoolProperty("ro.renderengine.skia.driver_workarounds", false);
++    options.fDisableDriverCorrectnessWorkarounds = !driverWorkarounds;
++    options.fPreferExternalImagesOverES3 = driverWorkarounds;
+     options.fDisableDistanceFieldPaths = true;
+     options.fReducedShaderVariations = true;
+     options.fPersistentCache = &skSLCacheMonitor;
+-- 
+2.55.0
+

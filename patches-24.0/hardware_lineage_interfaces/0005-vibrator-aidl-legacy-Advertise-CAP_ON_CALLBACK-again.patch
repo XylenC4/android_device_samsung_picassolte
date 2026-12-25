@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: XylenC4 <6434939+XylenC4@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 03:26:37 +0100
+Subject: [PATCH 5/5] vibrator: aidl-legacy: Advertise CAP_ON_CALLBACK again
+
+on() completes the callback from a detached thread, so the framework can rely on onComplete() (lineage-24.0 had dropped the capability).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I758c43503b024f2f36504ca637bfdf065c788e37
+---
+ vibrator/aidl-legacy/Vibrator.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/vibrator/aidl-legacy/Vibrator.cpp b/vibrator/aidl-legacy/Vibrator.cpp
+index 660ce8e..9126e9c 100644
+--- a/vibrator/aidl-legacy/Vibrator.cpp
++++ b/vibrator/aidl-legacy/Vibrator.cpp
+@@ -76,7 +76,7 @@ Vibrator::Vibrator() {
+ 
+ ndk::ScopedAStatus Vibrator::getCapabilities(int32_t* _aidl_return) {
+     ALOGV("Vibrator reporting capabilities");
+-    *_aidl_return = 0;
++    *_aidl_return = IVibrator::CAP_ON_CALLBACK;
+     if (!mAmplitudeNode.empty()) {
+         *_aidl_return |= IVibrator::CAP_AMPLITUDE_CONTROL;
+     }
+-- 
+2.55.0
+

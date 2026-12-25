@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: eirikr <151315375+Oichkatzelesfrettschen@users.noreply.github.com>
+Date: Tue, 29 Sep 2026 14:54:11 -0700
+Subject: [PATCH 63/77] camera2 legacy: advertise and pass through a fixed
+ [24,24] fps range on the HTC HAL
+
+The HTC HAL1 lists no fixed 24 fps preview range, so LegacyRequestMapper
+logged "Unsupported FPS range set [24000,24000]" and a 24 FPS recording ran
+at 30. The HAL's setPreviewFpsRange replaces any range with [N, N] while
+persist.debug.set.fixedfps holds N, and the M8 camera wrapper holds N for a
+recording-hint camera that asks for a fixed [N, N]. When the HAL advertises
+the 60 fps video mode and a preview range covers 24 fps, the characteristics
+now list [24,24] and the request mapper passes it through as
+preview-fps-range 24000,24000; the template default still takes the widest
+range.
+
+Assisted-by: Claude Code (claude-opus-5-5)
+(cherry picked from commit cc4f8ccfc445f3dcdb5c4aaa1241a748862b5ed4)
+(cherry picked from commit 0269882ae0c00ce92aa888c97c3d696ad82a3a89)
+(cherry picked from commit b16fb5721d2ba26663b1576eabe2e16ec09f8810)
+---
+ .../camera2/legacy/LegacyMetadataMapper.java  | 10 +++++-
+ .../camera2/legacy/LegacyRequestMapper.java   | 36 +++++++++++++++++++
+ 2 files changed, 45 insertions(+), 1 deletion(-)
+
+diff --git a/core/java/android/hardware/camera2/legacy/LegacyMetadataMapper.java b/core/java/android/hardware/camera2/legacy/LegacyMetadataMapper.java
+index ec728eee0..85d13e451 100644
+--- a/core/java/android/hardware/camera2/legacy/LegacyMetadataMapper.java
++++ b/core/java/android/hardware/camera2/legacy/LegacyMetadataMapper.java
+@@ -423,13 +423,21 @@ public class LegacyMetadataMapper {
+             // LegacyRequestMapper selects it for a [60,60] request.
+             boolean htcVideo60 = "true".equals(
+                     p.get(LegacyRequestMapper.KEY_HTC_VIDEO_60FPS_SUPPORTED));
+-            Range<Integer>[] ranges = new Range[rangesSize + (htcVideo60 ? 1 : 0)];
++            // LegacyRequestMapper passes a fixed [24,24] through to the HAL,
++            // which the camera wrapper pins while recording.
++            boolean htcFixed24 = LegacyRequestMapper.isHtcFixed24Supported(p);
++            Range<Integer>[] ranges =
++                    new Range[rangesSize + (htcVideo60 ? 1 : 0) + (htcFixed24 ? 1 : 0)];
+             int i = 0;
+             for (int[] r : fpsRanges) {
+                 ranges[i++] = Range.create(
+                         (int) Math.floor(r[Camera.Parameters.PREVIEW_FPS_MIN_INDEX] / 1000.0),
+                         (int) Math.ceil(r[Camera.Parameters.PREVIEW_FPS_MAX_INDEX] / 1000.0));
+             }
++            if (htcFixed24) {
++                ranges[i++] = Range.create(LegacyRequestMapper.HTC_FIXED_24FPS,
++                        LegacyRequestMapper.HTC_FIXED_24FPS);
++            }
+             if (htcVideo60) {
+                 ranges[i++] = Range.create(LegacyRequestMapper.HTC_VIDEO_60FPS,
+                         LegacyRequestMapper.HTC_VIDEO_60FPS);
+diff --git a/core/java/android/hardware/camera2/legacy/LegacyRequestMapper.java b/core/java/android/hardware/camera2/legacy/LegacyRequestMapper.java
+index 0c6026903..03dc87f7a 100644
+--- a/core/java/android/hardware/camera2/legacy/LegacyRequestMapper.java
++++ b/core/java/android/hardware/camera2/legacy/LegacyRequestMapper.java
+@@ -59,6 +59,16 @@ public class LegacyRequestMapper {
+     private static final String HTC_VIDEO_MODE_60FPS = "2";
+     static final int HTC_VIDEO_60FPS = 60;
+ 
++    /**
++     * The HTC HAL1 lists no fixed 24 fps preview range, but its
++     * setPreviewFpsRange replaces any range with [N, N] while
++     * persist.debug.set.fixedfps holds N, and the M8 camera wrapper holds N
++     * for a recording-hint camera that asks for a fixed [N, N] range. A fixed
++     * 24 fps request therefore passes through as preview-fps-range
++     * 24000,24000 whenever an advertised range covers 24 fps.
++     */
++    static final int HTC_FIXED_24FPS = 24;
++
+     /**
+      * HTC HAL1 cameras record HDR video in hardware under the private
+      * "video-hdr" key: the Yushan II (ST ILP0100) companion ISP switches to its
+@@ -200,6 +210,10 @@ public class LegacyRequestMapper {
+             if (rangeToApply != null) {
+                 params.setPreviewFpsRange(rangeToApply[Camera.Parameters.PREVIEW_FPS_MIN_INDEX],
+                         rangeToApply[Camera.Parameters.PREVIEW_FPS_MAX_INDEX]);
++            } else if (aeFpsRange.getLower() == HTC_FIXED_24FPS
++                    && aeFpsRange.getUpper() == HTC_FIXED_24FPS && isHtcFixed24Supported(params)) {
++                params.setPreviewFpsRange(legacyFps[Camera.Parameters.PREVIEW_FPS_MIN_INDEX],
++                        legacyFps[Camera.Parameters.PREVIEW_FPS_MAX_INDEX]);
+             } else {
+                 Log.w(TAG, "Unsupported FPS range set [" + legacyFps[0] + "," + legacyFps[1] + "]");
+             }
+@@ -676,6 +690,28 @@ public class LegacyRequestMapper {
+                 && "true".equals(params.get(KEY_HTC_VIDEO_60FPS_SUPPORTED));
+     }
+ 
++    /**
++     * Whether a fixed [24,24] range is available: an HTC HAL (it advertises
++     * the 60 fps video mode) with a preview fps range that covers 24 fps.
++     */
++    static boolean isHtcFixed24Supported(Camera.Parameters params) {
++        if (!"true".equals(params.get(KEY_HTC_VIDEO_60FPS_SUPPORTED))) {
++            return false;
++        }
++        List<int[]> ranges = params.getSupportedPreviewFpsRange();
++        if (ranges == null) {
++            return false;
++        }
++        final int fps = HTC_FIXED_24FPS * 1000;
++        for (int[] r : ranges) {
++            if (r[Camera.Parameters.PREVIEW_FPS_MIN_INDEX] <= fps
++                    && r[Camera.Parameters.PREVIEW_FPS_MAX_INDEX] >= fps) {
++                return true;
++            }
++        }
++        return false;
++    }
++
+     /** Whether the parameters select the HTC 60 fps video mode. */
+     static boolean isHtcVideo60Active(Camera.Parameters params) {
+         return HTC_VIDEO_MODE_60FPS.equals(params.get(KEY_HTC_VIDEO_MODE))
+-- 
+2.55.0
+

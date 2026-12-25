@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 21:51:04 +0100
+Subject: [PATCH] AudioFX: Let devices turn the effects off by default
+
+applyDefaults() always enabled the effects for the speaker (Small speakers
+equalizer preset) and headphones (bass boost, virtualizer). Add
+config_audiofxEnabledByDefault (true, as before) so devices can ship with
+them off; the presets are still prepared for when the user turns them on.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I21a8ebb100d1f65e14df99a8878dd9131451739f
+(cherry picked from commit fe5cd54e465c99f5dfe93df6cea684fb789738fe)
+---
+ res/values/config.xml                                  | 10 ++++++++++
+ .../audiofx/service/DevicePreferenceManager.java       |  7 +++++--
+ 2 files changed, 15 insertions(+), 2 deletions(-)
+ create mode 100644 res/values/config.xml
+
+diff --git a/res/values/config.xml b/res/values/config.xml
+new file mode 100644
+index 0000000..5bb98e6
+--- /dev/null
++++ b/res/values/config.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-FileCopyrightText: The LineageOS Project
++     SPDX-License-Identifier: Apache-2.0
++-->
++<resources>
++    <!-- Whether the audio effects (equalizer preset, bass boost, virtualizer) are turned on
++         for the speaker and headphones the first time AudioFX sets up its defaults. -->
++    <bool name="config_audiofxEnabledByDefault">true</bool>
++</resources>
+diff --git a/src/org/lineageos/audiofx/service/DevicePreferenceManager.java b/src/org/lineageos/audiofx/service/DevicePreferenceManager.java
+index 3af8a69..b407310 100644
+--- a/src/org/lineageos/audiofx/service/DevicePreferenceManager.java
++++ b/src/org/lineageos/audiofx/service/DevicePreferenceManager.java
+@@ -212,6 +212,9 @@ public class DevicePreferenceManager
+         }
+ 
+         final SharedPreferences globalPrefs = Constants.getGlobalPrefs(mContext);
++        // Devices can ship with the effects off; the presets below are still prepared.
++        final boolean enabledByDefault =
++                mContext.getResources().getBoolean(R.bool.config_audiofxEnabledByDefault);
+ 
+         // set up the builtin speaker configuration
+         final String smallSpeakers = getNonLocalizedString(R.string.small_speakers);
+@@ -223,7 +226,7 @@ public class DevicePreferenceManager
+         // bass boost: 15%  virtualizer: 20%  preset: FLAT
+         int flat = findInList(getNonLocalizedString(R.string.flat), presetNames);
+         prefsFor(DEVICE_HEADSET).edit()
+-                .putBoolean(DEVICE_AUDIOFX_GLOBAL_ENABLE, true)
++                .putBoolean(DEVICE_AUDIOFX_GLOBAL_ENABLE, enabledByDefault)
+                 .putBoolean(DEVICE_AUDIOFX_BASS_ENABLE, true)
+                 .putString(DEVICE_AUDIOFX_BASS_STRENGTH, "150")
+                 .putBoolean(DEVICE_AUDIOFX_VIRTUALIZER_ENABLE, true)
+@@ -253,7 +256,7 @@ public class DevicePreferenceManager
+         int idx = findInList(smallSpeakers, presetNames);
+         if (idx >= 0) {
+             speakerPrefs.edit()
+-                    .putBoolean(DEVICE_AUDIOFX_GLOBAL_ENABLE, true)
++                    .putBoolean(DEVICE_AUDIOFX_GLOBAL_ENABLE, enabledByDefault)
+                     .putString(DEVICE_AUDIOFX_EQ_PRESET, String.valueOf(idx))
+                     .apply();
+         }
+-- 
+2.55.0
+

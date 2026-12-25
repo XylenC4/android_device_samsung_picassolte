@@ -1,0 +1,230 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 07:29:25 +0100
+Subject: [PATCH 32/35] opengl: libGLESv2: Replace floatBitsToUint() for Adreno
+ 3xx
+
+The Adreno 3xx shader compiler (V@140.0, E031.29.00.00) accepts
+floatBitsToUint(), but the result is always 0, for scalars and vectors,
+in vertex and fragment shaders. floatBitsToInt(), intBitsToFloat() and
+uintBitsToFloat() work.
+
+PPSSPP rounds gl_Position.w in its vertex shaders with
+  uintBitsToFloat((floatBitsToUint(outPos.w) + 128u) & 4294967040u)
+so every object of a PSP game ended up far outside the screen, and only
+the background colour was left with its OpenGL backend.
+
+Replace the calls with overloaded functions that go through
+floatBitsToInt(). They are added in front of the first statement, after
+the #extension directives and outside of #if blocks; shaders without
+such a place are left alone.
+
+Test: positions computed by PPSSPP's shader read back with transform
+      feedback (8 of 8 right, 0 before); all 4 bit cast functions, scalar
+      to vec4, both stages; Kurok in PPSSPP with OpenGL: title screen and
+      first level look the same as with Vulkan, ~60 and ~45 fps
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: Ib6561b7aeb46548aa045c3e7c7fb97a4aeb7c0ef
+---
+ opengl/libs/GLES2/gl2.cpp            | 23 +++++---
+ opengl/libs/GLES2/shader_rewrite.cpp | 78 ++++++++++++++++++++++++++++
+ opengl/libs/GLES2/shader_rewrite.h   | 14 +++++
+ 3 files changed, 109 insertions(+), 6 deletions(-)
+
+diff --git a/opengl/libs/GLES2/gl2.cpp b/opengl/libs/GLES2/gl2.cpp
+index 6215558d74..fdeb229442 100644
+--- a/opengl/libs/GLES2/gl2.cpp
++++ b/opengl/libs/GLES2/gl2.cpp
+@@ -407,6 +407,11 @@ GLenum glGetGraphicsResetStatusKHR(void) {
+  *   saturate() and hue-rotate() wrong colours. The literals are moved into local
+  *   tables (see shader_rewrite.cpp), which the compiler handles correctly.
+  *
++ * - Adreno 3xx: floatBitsToUint() always gives 0. PPSSPP rounds gl_Position.w with
++ *   it, so every 3D object of a game ended up far outside the screen and only the
++ *   background colour was left. The calls are replaced with functions that go
++ *   through floatBitsToInt(), which works (see shader_rewrite.cpp).
++ *
+  * Each rewrite only happens when the current driver needs it.
+  */
+ 
+@@ -433,6 +438,7 @@ enum : int {
+     kQuirkHighpUniformBlocks = 1 << 2,
+     kQuirkFlattenIfChains = 1 << 3,
+     kQuirkPoolVertexLiterals = 1 << 4,
++    kQuirkFloatBitsToUint = 1 << 5,
+ };
+ 
+ static int shaderSourceQuirks() {
+@@ -452,10 +458,10 @@ static int shaderSourceQuirks() {
+         }
+         if (strncmp(renderer, "Adreno (TM) 3", strlen("Adreno (TM) 3")) == 0) {
+             q |= kQuirkFlattenDoWhile | kQuirkHighpUniformBlocks | kQuirkFlattenIfChains |
+-                    kQuirkPoolVertexLiterals;
++                    kQuirkPoolVertexLiterals | kQuirkFloatBitsToUint;
+             ALOGI("glShaderSource: %s, flattening do-while(false) blocks and long "
+                   "if/else chains, promoting uniform block members to highp, pooling "
+-                  "vertex shader literals", renderer);
++                  "vertex shader literals, replacing floatBitsToUint()", renderer);
+         }
+         state.store(q, std::memory_order_relaxed);
+     }
+@@ -480,7 +486,7 @@ void glShaderSource(GLuint shader, GLsizei count, const GLchar *const *string,
+     };
+ 
+     bool hasEssl3 = false, hasFalse = false, hasUniform = false, hasElse = false;
+-    bool hasPosition = false;
++    bool hasPosition = false, hasBitsToUint = false;
+     for (GLsizei i = 0; i < count; i++) {
+         const std::string_view p = piece(i);
+         hasEssl3 = hasEssl3 || p.find(kEssl3) != std::string_view::npos;
+@@ -488,8 +494,9 @@ void glShaderSource(GLuint shader, GLsizei count, const GLchar *const *string,
+         hasUniform = hasUniform || p.find("uniform") != std::string_view::npos;
+         hasElse = hasElse || p.find("else") != std::string_view::npos;
+         hasPosition = hasPosition || p.find("gl_Position") != std::string_view::npos;
++        hasBitsToUint = hasBitsToUint || p.find("floatBitsToUint") != std::string_view::npos;
+     }
+-    if (!hasEssl3 && !hasFalse && !hasUniform && !hasElse && !hasPosition) {
++    if (!hasEssl3 && !hasFalse && !hasUniform && !hasElse && !hasPosition && !hasBitsToUint) {
+         return __glShaderSource(shader, count, string, length);
+     }
+     const int quirks = shaderSourceQuirks();
+@@ -498,7 +505,8 @@ void glShaderSource(GLuint shader, GLsizei count, const GLchar *const *string,
+     const bool highp = hasUniform && (quirks & kQuirkHighpUniformBlocks);
+     const bool chains = hasElse && (quirks & kQuirkFlattenIfChains);
+     const bool pool = hasPosition && (quirks & kQuirkPoolVertexLiterals);
+-    if (!essl3 && !flatten && !highp && !chains && !pool) {
++    const bool bits = hasBitsToUint && (quirks & kQuirkFloatBitsToUint);
++    if (!essl3 && !flatten && !highp && !chains && !pool && !bits) {
+         return __glShaderSource(shader, count, string, length);
+     }
+ 
+@@ -533,9 +541,12 @@ void glShaderSource(GLuint shader, GLsizei count, const GLchar *const *string,
+         }
+     }
+     if (highp) {
+-        // Last: it inserts text, the rewrites above rely on unchanged offsets.
++        // It inserts text, the rewrites above rely on unchanged offsets.
+         android::gles::promoteUniformBlockPrecision(src);
+     }
++    if (bits) {
++        android::gles::replaceFloatBitsToUint(src);
++    }
+     const GLchar* ptr = src.c_str();
+     const GLint len = static_cast<GLint>(src.size());
+     __glShaderSource(shader, 1, &ptr, &len);
+diff --git a/opengl/libs/GLES2/shader_rewrite.cpp b/opengl/libs/GLES2/shader_rewrite.cpp
+index 08f91da354..157605f206 100644
+--- a/opengl/libs/GLES2/shader_rewrite.cpp
++++ b/opengl/libs/GLES2/shader_rewrite.cpp
+@@ -934,5 +934,83 @@ size_t poolVertexLiterals(std::string& src) {
+     return uses.size();
+ }
+ 
++namespace {
++
++/**
++ * @brief  Find where global functions can be added: before the first statement, after every
++ *         #extension directive (those have to come first) and outside of #if blocks
++ * @param  src shader source
++ * @param  end offset of the shader's first token that isn't a preprocessor directive
++ * @return offset of a line start, or npos if there is no such place
++ */
++size_t globalScopeStart(const std::string& src, size_t end) {
++    size_t place = std::string::npos;
++    int depth = 0; // open #if blocks
++    size_t i = 0;
++    while (i < end) {
++        if (src.compare(i, 2, "//") == 0) {
++            while (i < end && src[i] != '\n') i++;
++        } else if (src.compare(i, 2, "/*") == 0) {
++            const size_t e = src.find("*/", i + 2);
++            i = (e == std::string::npos) ? end : e + 2;
++        } else if (src[i] == '#') {
++            const size_t start = i;
++            while (i < end && src[i] != '\n') {
++                if (src[i] == '\\' && i + 1 < end && src[i + 1] == '\n') i++;
++                i++;
++            }
++            std::string_view line = std::string_view(src).substr(start + 1, i - start - 1);
++            while (!line.empty() && isspace(static_cast<unsigned char>(line.front()))) {
++                line.remove_prefix(1);
++            }
++            if (line.compare(0, 2, "if") == 0) depth++; // #if, #ifdef, #ifndef
++            if (line.compare(0, 5, "endif") == 0) depth--;
++            if (line.compare(0, 9, "extension") == 0) place = std::string::npos;
++            // The line after a directive outside of all #if blocks is a possible place.
++            if (depth == 0 && i < end) place = i + 1;
++        } else {
++            i++;
++        }
++    }
++    return depth >= 0 ? place : std::string::npos;
++}
++
++} // namespace
++
++size_t replaceFloatBitsToUint(std::string& src) {
++    static constexpr char kName[] = "floatBitsToUint";
++    static constexpr size_t kLen = sizeof(kName) - 1;
++    static constexpr char kPrefix[] = "lineage_";
++    static constexpr char kFunctions[] =
++            "highp uint lineage_floatBitsToUint(highp float v) { return uint(floatBitsToInt(v)); } "
++            "highp uvec2 lineage_floatBitsToUint(highp vec2 v) { return uvec2(floatBitsToInt(v)); } "
++            "highp uvec3 lineage_floatBitsToUint(highp vec3 v) { return uvec3(floatBitsToInt(v)); } "
++            "highp uvec4 lineage_floatBitsToUint(highp vec4 v) { return uvec4(floatBitsToInt(v)); }\n";
++
++    if (src.find(kName) == std::string::npos || src.find("#version 3") == std::string::npos ||
++        src.find("lineage_floatBitsToUint") != std::string::npos) {
++        return 0;
++    }
++    const std::vector<Token> t = tokenize(src);
++    if (t.empty()) return 0;
++    const size_t place = globalScopeStart(src, t[0].begin);
++    if (place == std::string::npos) return 0;
++
++    // Whole words everywhere behind that place, so that calls in macros are found too (in
++    // comments it makes no difference). Back to front: the remaining offsets stay valid.
++    auto isWord = [&](size_t i) {
++        return i < src.size() && (isalnum(static_cast<unsigned char>(src[i])) || src[i] == '_');
++    };
++    std::vector<size_t> calls;
++    for (size_t p = src.find(kName); p != std::string::npos; p = src.find(kName, p + kLen)) {
++        if ((p > 0 && isWord(p - 1)) || isWord(p + kLen)) continue;
++        if (p < place) return 0; // used in a macro in front of the functions
++        calls.push_back(p);
++    }
++    for (auto p = calls.rbegin(); p != calls.rend(); ++p) src.insert(*p, kPrefix);
++    if (!calls.empty()) src.insert(place, kFunctions);
++    return calls.size();
++}
++
+ } // namespace gles
+ } // namespace android
+diff --git a/opengl/libs/GLES2/shader_rewrite.h b/opengl/libs/GLES2/shader_rewrite.h
+index 7a0209ea7a..a4c564b6ab 100644
+--- a/opengl/libs/GLES2/shader_rewrite.h
++++ b/opengl/libs/GLES2/shader_rewrite.h
+@@ -91,5 +91,19 @@ size_t simplifySortedSaturation(std::string& src);
+  */
+ size_t poolVertexLiterals(std::string& src);
+ 
++/*
++ * Replaces the calls of floatBitsToUint() in a GLSL ES 3.00+ shader with calls of
++ * lineage_floatBitsToUint(), overloaded functions that are added in front of the
++ * shader's first statement and go through floatBitsToInt(): converting an int to a
++ * uint keeps its bits, so the result is the same. The Adreno 3xx compiler accepts
++ * floatBitsToUint(), but its result is 0; PPSSPP rounds gl_Position.w with it, so no
++ * 3D object of a game was visible.
++ *
++ * Returns the number of calls replaced. Shaders without a safe place for the
++ * functions are left untouched; text is inserted, so run this after
++ * offset-preserving rewrites.
++ */
++size_t replaceFloatBitsToUint(std::string& src);
++
+ } // namespace gles
+ } // namespace android
+-- 
+2.55.0
+

@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 05:46:47 +0100
+Subject: [PATCH 6/7] Settings: keep the screen time of battery usage slots
+ without data
+
+insertHourlyUsageDiffDataPerSlot() reported a screen-on time of 0 for a
+whole 2-hour slot as soon as one of its hourly snapshots was missing: a
+reboot between snapshots, a delayed hourly job, no earlier snapshot.
+The screen-on time comes from the app usage events alone and is known
+anyway, so keep it; only the per-app battery usage is unknown then.
+
+"Screen time since last full charge" often showed 0 minutes after real
+use: every slot since the full charge had 0. Tested after a reboot: it
+shows 9 min, and the usage events give 8.9 min of screen-on time for
+that window.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Icecd1a1cdb4b48a80d77a14866a06a881f555ff6
+---
+ .../settings/fuelgauge/batteryusage/DataProcessor.java     | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/com/android/settings/fuelgauge/batteryusage/DataProcessor.java b/src/com/android/settings/fuelgauge/batteryusage/DataProcessor.java
+index b4bf0495025..8d4d0ad8678 100644
+--- a/src/com/android/settings/fuelgauge/batteryusage/DataProcessor.java
++++ b/src/com/android/settings/fuelgauge/batteryusage/DataProcessor.java
+@@ -1526,13 +1526,18 @@ public final class DataProcessor {
+                 // We should not get the empty list since we have at least one fake data to record
+                 // the battery level and status in each time slot, the empty list is used to
+                 // represent there is no enough data to apply interpolation arithmetic.
++                // The per-app battery usage of this slot is unknown then, but its screen-on time
++                // comes from the app usage events alone and is still right: keep it. Reporting 0
++                // here made "Screen time since last full charge" lose whole 2-hour slots around
++                // every reboot, every missed hourly job and the locked time after a reboot, often
++                // showing 0 minutes after real use.
+                 return new BatteryDiffData(
+                         context,
+                         startTimestamp,
+                         endTimestamp,
+                         startBatteryLevel,
+                         endBatteryLevel,
+-                        /* screenOnTime= */ 0L,
++                        slotScreenOnTime,
+                         appEntries,
+                         systemEntries,
+                         systemAppsPackageNames,
+-- 
+2.55.0
+

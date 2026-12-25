@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 06:02:57 +0100
+Subject: [PATCH 7/7] Settings: Ask for the remaining battery time directly
+
+The battery line on the first page only shows the level and how long the battery
+will last or charge. For that, Settings had the power use of all apps worked out
+from the whole battery history, each time it was opened and with every change of
+the battery. The system server was busy with that for half a second per start on a
+Galaxy Note 3, at the same time as Settings itself was starting. The battery page
+did it twice more.
+
+Ask IBatteryStats for the two times instead, they are the same numbers. Nothing
+uses the history in BatteryInfo any more (bindHistory() has no callers).
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: I86a9cb5afd700bdf948d9787d2b0bd4c92337f6c
+---
+ .../settings/fuelgauge/BatteryInfo.java       |  8 ++-
+ .../settings/fuelgauge/BatteryUtils.java      | 52 ++++++++++++++-----
+ 2 files changed, 42 insertions(+), 18 deletions(-)
+
+diff --git a/src/com/android/settings/fuelgauge/BatteryInfo.java b/src/com/android/settings/fuelgauge/BatteryInfo.java
+index 06228d451bd..c6f1de4f84c 100644
+--- a/src/com/android/settings/fuelgauge/BatteryInfo.java
++++ b/src/com/android/settings/fuelgauge/BatteryInfo.java
+@@ -21,7 +21,6 @@ import android.content.res.Resources;
+ import android.os.AsyncTask;
+ import android.os.BatteryManager;
+ import android.os.BatteryStats.HistoryItem;
+-import android.os.BatteryStatsManager;
+ import android.os.BatteryUsageStats;
+ import android.os.SystemClock;
+ import android.provider.Settings;
+@@ -187,12 +186,11 @@ public class BatteryInfo {
+                     stats = batteryUsageStats;
+                 } else {
+                     try {
+-                        stats =
+-                                context.getSystemService(BatteryStatsManager.class)
+-                                        .getBatteryUsageStats();
++                        // The remaining time is all that is needed of the statistics.
++                        stats = BatteryUtils.getTimesRemaining();
+                         shouldCloseBatteryUsageStats = true;
+                     } catch (RuntimeException e) {
+-                        Log.e(TAG, "getBatteryInfo() from getBatteryUsageStats()", e);
++                        Log.e(TAG, "getBatteryInfo() from getTimesRemaining()", e);
+                         // Use default BatteryUsageStats.
+                         stats = new BatteryUsageStats.Builder(new String[0]).build();
+                     }
+diff --git a/src/com/android/settings/fuelgauge/BatteryUtils.java b/src/com/android/settings/fuelgauge/BatteryUtils.java
+index 6adaa7aa518..b5a748effb6 100644
+--- a/src/com/android/settings/fuelgauge/BatteryUtils.java
++++ b/src/com/android/settings/fuelgauge/BatteryUtils.java
+@@ -25,10 +25,10 @@ import android.content.pm.PackageInfo;
+ import android.content.pm.PackageManager;
+ import android.os.BatteryManager;
+ import android.os.BatteryStats;
+-import android.os.BatteryStatsManager;
+ import android.os.BatteryUsageStats;
+-import android.os.BatteryUsageStatsQuery;
+ import android.os.Build;
++import android.os.RemoteException;
++import android.os.ServiceManager;
+ import android.os.SystemClock;
+ import android.os.UidBatteryConsumer;
+ import android.provider.Settings;
+@@ -42,6 +42,7 @@ import androidx.annotation.Nullable;
+ import androidx.annotation.VisibleForTesting;
+ import androidx.annotation.WorkerThread;
+ 
++import com.android.internal.app.IBatteryStats;
+ import com.android.internal.util.ArrayUtils;
+ import com.android.settings.R;
+ import com.android.settings.fuelgauge.batterytip.AnomalyDatabaseHelper;
+@@ -438,22 +439,47 @@ public class BatteryUtils {
+         }
+     }
+ 
++    /**
++     * Asks for the two times that a {@link BatteryInfo} needs: how long the battery will last, and
++     * how long it will take until it is full.
++     *
++     * <p>BatteryStatsManager.getBatteryUsageStats() delivers them as well, but it works out the
++     * power use of every app from the whole battery history first. That kept one core of a slow
++     * phone busy for half a second each time the first page of Settings was opened, and longer for
++     * the battery page.
++     *
++     * @return statistics without any app and without history, that only carry these two times in
++     *     milliseconds (-1 if one is not known); to be closed by the caller
++     * @throws RuntimeException if the system server cannot be reached
++     */
++    @WorkerThread
++    static BatteryUsageStats getTimesRemaining() {
++        final IBatteryStats batteryStats =
++                IBatteryStats.Stub.asInterface(
++                        ServiceManager.getService(BatteryStats.SERVICE_NAME));
++        try {
++            return new BatteryUsageStats.Builder(new String[0])
++                    .setBatteryTimeRemainingMs(batteryStats.computeBatteryTimeRemaining())
++                    .setChargeTimeRemainingMs(batteryStats.computeChargeTimeRemaining())
++                    .build();
++        } catch (RemoteException e) {
++            throw e.rethrowFromSystemServer();
++        }
++    }
++
++    /**
++     * Collects what the battery page shows about the battery.
++     *
++     * @param tag name for the log lines about how long it took
++     * @return level, state and remaining time
++     */
+     @WorkerThread
+     public BatteryInfo getBatteryInfo(final String tag) {
+-        final BatteryStatsManager systemService =
+-                mContext.getSystemService(BatteryStatsManager.class);
+         BatteryUsageStats batteryUsageStats;
+         try {
+-            batteryUsageStats =
+-                    systemService.getBatteryUsageStats(
+-                            new BatteryUsageStatsQuery
+-                                    .Builder()
+-                                    .includeBatteryHistory()
+-                                    .accumulated()
+-                                    .build()
+-                    );
++            batteryUsageStats = getTimesRemaining();
+         } catch (RuntimeException e) {
+-            Log.e(TAG, "getBatteryInfo() error from getBatteryUsageStats()", e);
++            Log.e(TAG, "getBatteryInfo() error from getTimesRemaining()", e);
+             // Use default BatteryUsageStats.
+             batteryUsageStats = new BatteryUsageStats.Builder(new String[0]).build();
+         }
+-- 
+2.55.0
+

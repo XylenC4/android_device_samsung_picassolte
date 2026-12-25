@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:21:54 +0100
+Subject: [PATCH 09/10] Aperture: Do not crash when coming back soon after
+ leaving a recording
+
+Leaving the app ends a recording, which takes a second or two. Coming back
+before that, the camera was set up again although the app still counted as
+recording: "Trying to rebind camera while camera is not in IDLE state".
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: I209be0d35d00c6375b0af424c22f22c9d4d93baf
+---
+ app/src/main/java/org/lineageos/aperture/CameraActivity.kt | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+index f38089d..e9a8b39 100644
+--- a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
++++ b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+@@ -83,6 +83,7 @@ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.flow.collect
+ import kotlinx.coroutines.flow.collectLatest
++import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.guava.await
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
+@@ -713,6 +714,10 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
+ 
+         launch {
+             viewModel.cameraConfiguration.collectLatest { cameraConfiguration ->
++                // Coming back soon after leaving the app during a recording, that video may still
++                // have to be finished.
++                viewModel.cameraState.first { it == CameraState.IDLE }
++
+                 bindCameraUseCases(cameraConfiguration)
+             }
+         }
+-- 
+2.55.0
+

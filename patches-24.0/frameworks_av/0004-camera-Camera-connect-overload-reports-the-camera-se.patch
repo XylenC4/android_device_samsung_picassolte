@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: eirikr <151315375+Oichkatzelesfrettschen@users.noreply.github.com>
+Date: Mon, 28 Sep 2026 14:53:05 -0700
+Subject: [PATCH 04/12] camera: Camera::connect overload reports the camera
+ service status
+
+CameraBase::connect drops the binder::Status from ICameraService::connect
+and returns null, so a caller cannot tell ERROR_CAMERA_IN_USE or
+ERROR_MAX_CAMERAS_IN_USE from a policy denial. CameraBase::connect takes an
+optional binder::Status out-parameter (DEAD_OBJECT when the service is
+absent), and a Camera::connect overload forwards it. The existing
+Camera::connect signature, which libstagefright and libandroid_runtime
+import, is unchanged.
+
+Assisted-by: Claude Code (claude-opus-5-5)
+(cherry picked from commit 16fa647cf34f3d4f139422a156d4a5260f6116fb)
+(cherry picked from commit 3ccef269af4bf21d00e4d5fe0e54a280aaab6dd8)
+---
+ camera/Camera.cpp                  | 8 ++++++++
+ camera/CameraBase.cpp              | 8 ++++++--
+ camera/include/camera/Camera.h     | 6 ++++++
+ camera/include/camera/CameraBase.h | 4 +++-
+ 4 files changed, 23 insertions(+), 3 deletions(-)
+
+diff --git a/camera/Camera.cpp b/camera/Camera.cpp
+index c92dc57a74..4648d624f8 100644
+--- a/camera/Camera.cpp
++++ b/camera/Camera.cpp
+@@ -77,6 +77,14 @@ sp<Camera> Camera::connect(int cameraId, int targetSdkVersion,
+             forceSlowJpegMode, clientAttribution, devicePolicy);
+ }
+ 
++sp<Camera> Camera::connect(int cameraId, int targetSdkVersion, int rotationOverride,
++        bool forceSlowJpegMode, const AttributionSourceState& clientAttribution,
++        int32_t devicePolicy, binder::Status* outStatus)
++{
++    return CameraBaseT::connect(cameraId, targetSdkVersion, rotationOverride,
++            forceSlowJpegMode, clientAttribution, devicePolicy, outStatus);
++}
++
+ status_t Camera::reconnect()
+ {
+     ALOGV("reconnect");
+diff --git a/camera/CameraBase.cpp b/camera/CameraBase.cpp
+index 1ac3c4ea90..afef335a6c 100644
+--- a/camera/CameraBase.cpp
++++ b/camera/CameraBase.cpp
+@@ -166,14 +166,15 @@ sp<TCam> CameraBase<TCam, TCamTraits>::connect(int cameraId,
+                                                const CameraCompatibilityInfo& compatInfo,
+                                                bool forceSlowJpegMode,
+                                                const AttributionSourceState& clientAttribution,
+-                                               int32_t devicePolicy)
++                                               int32_t devicePolicy,
++                                               binder::Status* outStatus)
+ {
+     ALOGV("%s: connect", __FUNCTION__);
+     sp<TCam> c = new TCam(cameraId);
+     sp<TCamCallbacks> cl = c;
+     const sp<::android::hardware::ICameraService> cs = getCameraService();
+ 
+-    binder::Status ret;
++    binder::Status ret = binder::Status::fromStatusT(DEAD_OBJECT);
+     if (cs != nullptr) {
+         TCamConnectService fnConnectService = TCamTraits::fnConnectService;
+         ALOGI("Connect camera (legacy API) - rotateAndCrop %s, sensorOverride: %d, "
+@@ -195,6 +196,9 @@ sp<TCam> CameraBase<TCam, TCamTraits>::connect(int cameraId,
+                 (cs == nullptr) ? "Service not available" : ret.toString8().c_str());
+         c.clear();
+     }
++    if (outStatus != nullptr) {
++        *outStatus = ret;
++    }
+     return c;
+ }
+ 
+diff --git a/camera/include/camera/Camera.h b/camera/include/camera/Camera.h
+index 2296edef56..fce32fb02c 100644
+--- a/camera/include/camera/Camera.h
++++ b/camera/include/camera/Camera.h
+@@ -92,6 +92,12 @@ public:
+                                 bool forceSlowJpegMode,
+                                 const AttributionSourceState& clientAttribution,
+                                 int32_t devicePolicy = 0);
++            // outStatus receives the camera service's connect status, so a caller tells
++            // ERROR_CAMERA_IN_USE and ERROR_MAX_CAMERAS_IN_USE apart from a policy denial.
++    static  sp<Camera>  connect(int cameraId,
++                                int targetSdkVersion, int rotationOverride, bool forceSlowJpegMode,
++                                const AttributionSourceState& clientAttribution,
++                                int32_t devicePolicy, binder::Status* outStatus);
+ 
+             virtual     ~Camera();
+ 
+diff --git a/camera/include/camera/CameraBase.h b/camera/include/camera/CameraBase.h
+index 4b9402eac7..b4c4f6f2e5 100644
+--- a/camera/include/camera/CameraBase.h
++++ b/camera/include/camera/CameraBase.h
+@@ -23,6 +23,7 @@
+ 
+ #include <utils/Mutex.h>
+ #include <binder/BinderService.h>
++#include <binder/Status.h>
+ 
+ struct camera_frame_metadata;
+ 
+@@ -129,7 +130,8 @@ public:
+     static sp<TCam>      connect(int cameraId, int targetSdkVersion,
+                                  const CameraCompatibilityInfo& compatInfo, bool forceSlowJpegMode,
+                                  const AttributionSourceState &clientAttribution,
+-                                 int32_t devicePolicy);
++                                 int32_t devicePolicy,
++                                 binder::Status* outStatus = nullptr);
+     virtual void         disconnect();
+ 
+     void                 setListener(const sp<TCamListener>& listener);
+-- 
+2.55.0
+

@@ -1,0 +1,215 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 12:57:12 +0100
+Subject: [PATCH 2/2] Let 32-bit processes give back unused address space of
+ the region space
+
+The region space reserves twice the maximum heap size. With a heap growth
+limit of 192 MB that is 384 MB in every app, and 768 MB in system_server and
+apps with a large heap, of the 3 GB that a 32-bit process has. Most apps need
+a small part of it: 2 to 25 MB of Java objects are normal, a game in native
+code has less than 1 MB. Such games run out of addresses for their own memory
+while there is plenty of free RAM.
+
+After the growth limit has been set, unmap everything beyond the regions in
+use and 48 MB. When the space needs more regions, map the next ones, without
+MAP_FIXED: if something else is there by then, the space keeps its size, and
+the app gets an OutOfMemoryError at half of it, as with a smaller heap. Half
+of the regions still stay free for evacuation, and Limit() doesn't change, so
+HasAddress() works without a lock as before.
+
+The kernel hands out addresses from the top, so the ones above the region
+space are used last.
+
+Test: RegionTest (4 threads, trees with checksums and arrays larger than a
+region): grows to the limit, no error, also with the large heap and with the
+growth blocked. An app starts with 51 MB instead of 384 MB, system_server
+runs with 192 MB instead of 768 MB.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: I4b847fefbefdbe4f2a7675ff2e1c6b11f4971a21
+(cherry picked from commit d080541dd33958470bdaab9b631b8f688a66ff8e)
+---
+ runtime/gc/heap.cc                  |  6 ++++
+ runtime/gc/space/region_space-inl.h | 12 ++++++-
+ runtime/gc/space/region_space.cc    | 51 +++++++++++++++++++++++++++--
+ runtime/gc/space/region_space.h     | 18 +++++++++-
+ 4 files changed, 83 insertions(+), 4 deletions(-)
+
+diff --git a/runtime/gc/heap.cc b/runtime/gc/heap.cc
+index c631b04c8b..4f4291475c 100644
+--- a/runtime/gc/heap.cc
++++ b/runtime/gc/heap.cc
+@@ -4069,6 +4069,9 @@ void Heap::ClampGrowthLimit() {
+     DCHECK(region_space_ != nullptr);
+     // Twice the capacity as CC needs extra space for evacuating objects.
+     region_space_->ClampGrowthLimit(2 * capacity_);
++    if (kRuntimePointerSize == PointerSize::k32) {
++      region_space_->ReleaseUnusedAddressRange();
++    }
+   } else if (collector_type_ == kCollectorTypeCMC) {
+     DCHECK(gUseUserfaultfd);
+     DCHECK_NE(mark_compact_, nullptr);
+@@ -4101,6 +4104,9 @@ void Heap::ClearGrowthLimit() {
+     main_space_backup_->ClearGrowthLimit();
+     main_space_backup_->SetFootprintLimit(main_space_backup_->Capacity());
+   }
++  if (region_space_ != nullptr && kRuntimePointerSize == PointerSize::k32) {
++    region_space_->ReleaseUnusedAddressRange();
++  }
+ }
+ 
+ void Heap::AddFinalizerReference(Thread* self, ObjPtr<mirror::Object>* object) {
+diff --git a/runtime/gc/space/region_space-inl.h b/runtime/gc/space/region_space-inl.h
+index d67fc0ef47..7aff5b06aa 100644
+--- a/runtime/gc/space/region_space-inl.h
++++ b/runtime/gc/space/region_space-inl.h
+@@ -321,7 +321,8 @@ inline mirror::Object* RegionSpace::AllocLarge(size_t num_bytes,
+   MutexLock mu(Thread::Current(), region_lock_);
+   if (!kForEvac) {
+     // Retain sufficient free regions for full evacuation.
+-    if ((num_non_free_regions_ + num_regs_in_large_region) * 2 > num_regions_) {
++    const size_t needed = (num_non_free_regions_ + num_regs_in_large_region) * 2;
++    if (needed > num_regions_ && !MapMoreRegions(needed)) {
+       return nullptr;
+     }
+   }
+@@ -368,6 +369,15 @@ inline mirror::Object* RegionSpace::AllocLarge(size_t num_bytes,
+                                          bytes_allocated,
+                                          usable_size,
+                                          bytes_tl_bulk_allocated);
++    if (region == nullptr && MapMoreRegions(num_regions_ + num_regs_in_large_region)) {
++      // There were enough free regions, but not side by side: now there are at the end.
++      region = AllocLargeInRange<kForEvac>(non_free_region_index_limit_,
++                                           num_regions_,
++                                           num_regs_in_large_region,
++                                           bytes_allocated,
++                                           usable_size,
++                                           bytes_tl_bulk_allocated);
++    }
+   }
+   if (kForEvac && region != nullptr) {
+     TraceHeapSize();
+diff --git a/runtime/gc/space/region_space.cc b/runtime/gc/space/region_space.cc
+index 2aed181d71..65090bfe3f 100644
+--- a/runtime/gc/space/region_space.cc
++++ b/runtime/gc/space/region_space.cc
+@@ -110,6 +110,7 @@ RegionSpace::RegionSpace(const std::string& name, MemMap&& mem_map, bool use_gen
+       use_generational_cc_(use_generational_cc),
+       time_(1U),
+       num_regions_(mem_map_.Size() / kRegionSize),
++      max_num_regions_(num_regions_),
+       madvise_time_(0U),
+       num_non_free_regions_(0U),
+       num_evac_regions_(0U),
+@@ -809,7 +810,8 @@ void RegionSpace::ClampGrowthLimit(size_t new_capacity) {
+     LOG(WARNING) << "Couldn't clamp region space as there are regions in use beyond growth limit.";
+     return;
+   }
+-  num_regions_ = new_num_regions;
++  max_num_regions_ = new_num_regions;
++  num_regions_ = std::min(num_regions_, new_num_regions);
+   if (kCyclicRegionAllocation && cyclic_alloc_region_index_ >= num_regions_) {
+     cyclic_alloc_region_index_ = 0u;
+   }
+@@ -1038,8 +1040,53 @@ void RegionSpace::TraceHeapSize() {
+   heap->TraceHeapSize(heap->GetBytesAllocated() + EvacBytes());
+ }
+ 
++void RegionSpace::ReleaseUnusedAddressRange() {
++  // What an app can allocate before the space has to grow for the first time.
++  static constexpr size_t kMinFreeRegions = 48 * MB / kRegionSize;
++  MutexLock mu(Thread::Current(), region_lock_);
++  // Half of the regions are kept free for evacuation, see `AllocateRegion`.
++  const size_t keep = std::max(non_free_region_index_limit_, num_non_free_regions_ * 2) + kMinFreeRegions;
++  if (keep >= num_regions_) {
++    return;
++  }
++  CheckedCall(munmap, __FUNCTION__, regions_[keep].Begin(), (num_regions_ - keep) * kRegionSize);
++  num_regions_ = keep;
++  if (kCyclicRegionAllocation && cyclic_alloc_region_index_ >= num_regions_) {
++    cyclic_alloc_region_index_ = 0u;
++  }
++}
++
++bool RegionSpace::MapMoreRegions(size_t needed) {
++  static constexpr size_t kStep = 32 * MB / kRegionSize;
++  DCHECK_GT(needed, num_regions_);
++  if (needed > max_num_regions_) {
++    return false;
++  }
++  // Take more than what is needed if possible, so that this doesn't happen too often.
++  for (size_t target : {std::min(RoundUp(needed, kStep), max_num_regions_), needed}) {
++    uint8_t* const begin = Begin() + num_regions_ * kRegionSize;
++    const size_t size = (target - num_regions_) * kRegionSize;
++    // Without MAP_FIXED, `begin` is only a wish: nothing is replaced if it is in use.
++    void* const result =
++        mmap(begin, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    if (result == begin) {
++      MemMap::SetDebugName(result, GetName(), size);
++      num_regions_ = target;
++      return true;
++    }
++    if (result != MAP_FAILED) {
++      CheckedCall(munmap, __FUNCTION__, result, size);
++    }
++  }
++  LOG(WARNING) << "The region space can't grow beyond " << PrettySize(num_regions_ * kRegionSize)
++               << ", its address range is used by something else";
++  max_num_regions_ = num_regions_;
++  return false;
++}
++
+ RegionSpace::Region* RegionSpace::AllocateRegion(bool for_evac) {
+-  if (!for_evac && (num_non_free_regions_ + 1) * 2 > num_regions_) {
++  if (!for_evac && (num_non_free_regions_ + 1) * 2 > num_regions_ &&
++      !MapMoreRegions((num_non_free_regions_ + 1) * 2)) {
+     return nullptr;
+   }
+   for (size_t i = 0; i < num_regions_; ++i) {
+diff --git a/runtime/gc/space/region_space.h b/runtime/gc/space/region_space.h
+index 76c10c5aa2..457aaa8061 100644
+--- a/runtime/gc/space/region_space.h
++++ b/runtime/gc/space/region_space.h
+@@ -137,6 +137,15 @@ class RegionSpace final : public ContinuousMemMapAllocSpace {
+   // growth limit.
+   void ClampGrowthLimit(size_t new_capacity) REQUIRES(!region_lock_);
+ 
++  // Unmap the regions at the end of the space that aren't needed for now, so that others can use
++  // the address range. They are mapped again when the space grows, see `MapMoreRegions`; `Limit()`
++  // doesn't change.
++  //
++  // This is for 32-bit processes, where the space takes a large part of all addresses, twice the
++  // maximum size of the heap. Many apps only need a small part of it, for example games, which have
++  // a few megabytes of Java objects, but can run out of addresses for their native memory.
++  void ReleaseUnusedAddressRange() REQUIRES(!region_lock_);
++
+   EXPORT void Dump(std::ostream& os) const override;
+   void DumpRegions(std::ostream& os) REQUIRES(!region_lock_);
+   // Dump region containing object `obj`. Precondition: `obj` is in the region space.
+@@ -716,6 +725,12 @@ class RegionSpace final : public ContinuousMemMapAllocSpace {
+   }
+ 
+   EXPORT Region* AllocateRegion(bool for_evac) REQUIRES(region_lock_);
++
++  // Increase `num_regions_` to at least `needed` regions, by mapping again what
++  // `ReleaseUnusedAddressRange` has unmapped. Return false if there can't be so many: because of the
++  // maximum size of the space, or because the address range is used by something else by now. In the
++  // latter case the space keeps its current size for good.
++  EXPORT bool MapMoreRegions(size_t needed) REQUIRES(region_lock_);
+   void RevokeThreadLocalBuffersLocked(Thread* thread, bool reuse) REQUIRES(region_lock_);
+ 
+   // Scan region range [`begin`, `end`) in increasing order to try to
+@@ -750,7 +765,8 @@ class RegionSpace final : public ContinuousMemMapAllocSpace {
+   // Cached version of Heap::use_generational_cc_.
+   const bool use_generational_cc_;
+   uint32_t time_;                  // The time as the number of collections since the startup.
+-  size_t num_regions_;             // The number of regions in this space.
++  size_t num_regions_;             // The number of regions in this space that are mapped.
++  size_t max_num_regions_ GUARDED_BY(region_lock_);  // The number that this space can grow to.
+   uint64_t madvise_time_;          // The amount of time spent in madvise for purging pages.
+   // The number of non-free regions in this space.
+   size_t num_non_free_regions_ GUARDED_BY(region_lock_);
+-- 
+2.55.0
+

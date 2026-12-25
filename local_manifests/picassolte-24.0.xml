@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <!-- lineage-24.0 (NOT TESTED): LineageOS 24.0 platform repos + patches-24.0/ applied with patches-24.0/apply.sh -->
+  <remote name="spin" fetch="https://github.com/SpinStudios77" revision="lineage-23.2" />
+  <remote name="valera" fetch="https://github.com/Valera1978" />
+  <remote name="xylen" fetch="https://github.com/XylenC4" />
+  <remove-project name="platform/system/tools/mkbootimg" />
+  <project path="system/tools/mkbootimg" name="android_system_tools_mkbootimg" remote="spin" />
+  <project path="device/qcom/sepolicy-legacy" name="android_device_qcom_sepolicy-legacy" remote="spin" />
+  <project path="hardware/samsung" name="android_hardware_samsung" remote="spin" />
+  <project path="device/samsung/msm8974-common" name="android_device_samsung_msm8974-common" remote="xylen" revision="lineage-24.0" />
+  <project path="device/samsung/picassolte" name="android_device_samsung_picassolte" remote="xylen" revision="lineage-24.0" />
+  <project path="kernel/samsung/msm8974" name="android_kernel_samsung_msm8974" remote="xylen" revision="lineage-24.0" clone-depth="300" />
+  <project path="vendor/samsung" name="proprietary_vendor_samsung" remote="spin" />
+  <project path="device/samsung/qcom-common" name="LineageOS/android_device_samsung_qcom-common" remote="github" revision="lineage-22.2" />
+  <project path="hardware/sony/timekeep" name="LineageOS/android_hardware_sony_timekeep" remote="github" />
+  <remove-project name="LineageOS/android_hardware_qcom_audio" />
+  <remove-project name="LineageOS/android_hardware_qcom_media" />
+  <remove-project name="LineageOS/android_vendor_qcom_opensource_agm" />
+  <remove-project name="LineageOS/android_vendor_qcom_opensource_audioreach-graphservices" />
+  <remove-project name="LineageOS/android_vendor_qcom_opensource_arpal-lx" />
+  <remove-project name="LineageOS/android_hardware_qcom_audio-ar" />
+  <remove-project name="LineageOS/android_vendor_qcom_opensource_data-ipa-cfg-mgr" />
+  <remove-project name="LineageOS/android_vendor_qcom_opensource_dataipa" />
+  <remove-project name="LineageOS/android_vendor_qcom_opensource_display-core" />
+  <remove-project name="LineageOS/android_vendor_qcom_opensource_display-intf" />
+  <remote name="wunder" fetch="https://github.com/WunderWungiel" />
+  <project path="hardware/qcom-caf/msm8974/display" name="android_hardware_qcom_display" remote="spin" revision="lineage-23.2" />
+  <project path="hardware/qcom-caf/msm8974/audio" name="android_hardware_qcom_audio" remote="wunder" revision="lineage-22.2-caf-msm8974" />
+  <project path="hardware/qcom-caf/msm8974/media" name="android_hardware_qcom_media" remote="wunder" revision="lineage-22.2-caf-msm8974" />
+  <remove-project path="hardware/qcom-caf/msm8953/display" />
+  <remove-project path="hardware/qcom-caf/sdm660/display" />
+  <remove-project path="hardware/qcom-caf/sm8150/display" />
+  <remove-project path="hardware/qcom-caf/sm8250/display" />
+  <remove-project path="hardware/qcom-caf/sm8350/display" />
+  <remove-project path="hardware/qcom-caf/sm8450/display" />
+  <remove-project path="hardware/qcom-caf/sm8450-6.6/display/hal" />
+  <remove-project path="hardware/qcom-caf/sm8550/display" />
+  <remove-project path="hardware/qcom-caf/sm8650/display" />
+  <remove-project path="hardware/qcom-caf/sm8750/display/hal" />
+  <remove-project name="LineageOS/android_hardware_qcom_wlan" path="hardware/qcom-caf/wlan" />
+  <project path="hardware/qcom-caf/wlan" name="android_hardware_qcom_wlan" remote="spin" revision="lineage-23.2-hlte" />
+  <project path="system/tools/dtbtool" name="LineageOS/android_system_tools_dtbtool" remote="github" revision="lineage-24.0" />
+</manifest>

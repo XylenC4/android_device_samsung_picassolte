@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 23:53:36 +0100
+Subject: [PATCH 41/77] am: Close background-restricted apps once they are
+ cached and idle
+
+Apps set to "Restricted" battery use get no alarms, jobs or services in
+the background, but on kernels without a cgroup freezer their cached
+processes keep running. Instagram's push service kept its connection
+open and woke the phone 59 times in 37 minutes of always-on display.
+
+Turn kill_bg_restricted_cached_idle on by default (DeviceConfig can
+still override it): a restricted app is closed about a minute after it
+became cached and idle, and runs normally while in use. Tested: six
+restricted apps closed (about 740 MB), Instagram kept running in the
+foreground and was closed a minute after going cached, no crashes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ib09bbd427e5058bfb732af3baea716dc8221eed3
+---
+ .../java/com/android/server/am/ActivityManagerConstants.java  | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/services/core/java/com/android/server/am/ActivityManagerConstants.java b/services/core/java/com/android/server/am/ActivityManagerConstants.java
+index 0a388844c..87db1d868 100644
+--- a/services/core/java/com/android/server/am/ActivityManagerConstants.java
++++ b/services/core/java/com/android/server/am/ActivityManagerConstants.java
+@@ -251,7 +251,9 @@ final class ActivityManagerConstants extends ContentObserver {
+ 
+     static final long DEFAULT_BACKGROUND_SETTLE_TIME = 60 * 1000;
+     static final long DEFAULT_KILL_BG_RESTRICTED_CACHED_IDLE_SETTLE_TIME_MS = 60 * 1000;
+-    static final boolean DEFAULT_KILL_BG_RESTRICTED_CACHED_IDLE = false;
++    // On: without a cgroup freezer (old kernels), "Restricted" apps keep running when cached,
++    // and their open connections (push services) keep waking the device.
++    static final boolean DEFAULT_KILL_BG_RESTRICTED_CACHED_IDLE = true;
+ 
+     static final int DEFAULT_MAX_SERVICE_CONNECTIONS_PER_PROCESS = 3000;
+ 
+-- 
+2.55.0
+

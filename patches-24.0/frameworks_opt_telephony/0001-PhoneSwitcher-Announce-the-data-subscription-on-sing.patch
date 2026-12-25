@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 17:43:37 +0100
+Subject: [PATCH 1/2] PhoneSwitcher: Announce the data subscription on single
+ SIM devices
+
+The active data subscription is reported to TelephonyRegistry from
+onDdsSwitchResponse(). On single SIM devices without a RadioConfig HAL
+(HAL_COMMAND_ALLOW_DATA) no modem command is sent, so that response
+never comes and mActiveDataSubId stays -1. SystemUI then treats mobile
+data as disabled and shows an exclamation mark on the signal icon, even
+while LTE data works.
+
+Notify from sendRilCommands() in that case whenever the preferred data
+subscription changes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: If218cbd71da5c02111aa375fbdf229f74fae297c
+---
+ .../android/internal/telephony/data/PhoneSwitcher.java | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/src/java/com/android/internal/telephony/data/PhoneSwitcher.java b/src/java/com/android/internal/telephony/data/PhoneSwitcher.java
+index 6d2e77d643..e33f5645e8 100644
+--- a/src/java/com/android/internal/telephony/data/PhoneSwitcher.java
++++ b/src/java/com/android/internal/telephony/data/PhoneSwitcher.java
+@@ -277,6 +277,10 @@ public class PhoneSwitcher extends Handler {
+     protected WatchedInt mPreferredDataSubId = new WatchedInt(
+             SubscriptionManager.INVALID_SUBSCRIPTION_ID);
+ 
++    // Last value sent with notifyPreferredDataSubIdChanged(), so single SIM devices without a
++    // modem DDS command only notify when the data subscription really changes.
++    private int mLastNotifiedPreferredDataSubId = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
++
+     // If non-null, An emergency call is about to be started, is ongoing, or has just ended and we
+     // are overriding the DDS.
+     // Internal state, should ONLY be accessed/modified inside of the handler.
+@@ -1302,6 +1306,11 @@ public class PhoneSwitcher extends Handler {
+             // Skip ALLOW_DATA for single SIM device
+             if (mActiveModemCount > 1) {
+                 PhoneFactory.getPhone(phoneId).mCi.setDataAllowed(isPhoneActive(phoneId), message);
++            } else if (mLastNotifiedPreferredDataSubId != mPreferredDataSubId.get()) {
++                // No modem command means no onDdsSwitchResponse(), which is where the active
++                // data subscription normally gets announced. Without this, TelephonyRegistry
++                // keeps mActiveDataSubId=-1 and SystemUI shows "!" on the mobile signal icon.
++                notifyPreferredDataSubIdChanged();
+             }
+         } else if (phoneId == mPreferredDataPhoneId) {
+             // Only setPreferredDataModem if the phoneId equals to current mPreferredDataPhoneId
+@@ -1824,6 +1833,7 @@ public class PhoneSwitcher extends Handler {
+         TelephonyRegistryManager telephonyRegistryManager = (TelephonyRegistryManager) mContext
+                 .getSystemService(Context.TELEPHONY_REGISTRY_SERVICE);
+         logl("notifyPreferredDataSubIdChanged to " + mPreferredDataSubId.get());
++        mLastNotifiedPreferredDataSubId = mPreferredDataSubId.get();
+         telephonyRegistryManager.notifyActiveDataSubIdChanged(mPreferredDataSubId.get());
+     }
+ 
+-- 
+2.55.0
+

@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 03:12:51 +0100
+Subject: [PATCH 07/12] camera: take CameraCompatibilityInfo in the
+ status-reporting connect overload
+
+The overload added for the camera2 legacy shim kept Android 15's int
+rotationOverride, but on Android 16 CameraBase::connect and
+ICameraService::connect take a CameraCompatibilityInfo, so libcamera_client
+failed to build ("could not bind to an lvalue of type 'int'"). Take the
+compat info like the regular overload does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I691f092c0ced34fd71ca8ea69449860c1460ba81
+---
+ camera/Camera.cpp              | 5 +++--
+ camera/include/camera/Camera.h | 5 +++--
+ 2 files changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/camera/Camera.cpp b/camera/Camera.cpp
+index 4648d624f8..4a200248ab 100644
+--- a/camera/Camera.cpp
++++ b/camera/Camera.cpp
+@@ -77,11 +77,12 @@ sp<Camera> Camera::connect(int cameraId, int targetSdkVersion,
+             forceSlowJpegMode, clientAttribution, devicePolicy);
+ }
+ 
+-sp<Camera> Camera::connect(int cameraId, int targetSdkVersion, int rotationOverride,
++sp<Camera> Camera::connect(int cameraId, int targetSdkVersion,
++        const CameraCompatibilityInfo& compatInfo,
+         bool forceSlowJpegMode, const AttributionSourceState& clientAttribution,
+         int32_t devicePolicy, binder::Status* outStatus)
+ {
+-    return CameraBaseT::connect(cameraId, targetSdkVersion, rotationOverride,
++    return CameraBaseT::connect(cameraId, targetSdkVersion, compatInfo,
+             forceSlowJpegMode, clientAttribution, devicePolicy, outStatus);
+ }
+ 
+diff --git a/camera/include/camera/Camera.h b/camera/include/camera/Camera.h
+index fce32fb02c..9c0a9d0954 100644
+--- a/camera/include/camera/Camera.h
++++ b/camera/include/camera/Camera.h
+@@ -94,8 +94,9 @@ public:
+                                 int32_t devicePolicy = 0);
+             // outStatus receives the camera service's connect status, so a caller tells
+             // ERROR_CAMERA_IN_USE and ERROR_MAX_CAMERAS_IN_USE apart from a policy denial.
+-    static  sp<Camera>  connect(int cameraId,
+-                                int targetSdkVersion, int rotationOverride, bool forceSlowJpegMode,
++    static  sp<Camera>  connect(int cameraId, int targetSdkVersion,
++                                const content::res::CameraCompatibilityInfo& compatInfo,
++                                bool forceSlowJpegMode,
+                                 const AttributionSourceState& clientAttribution,
+                                 int32_t devicePolicy, binder::Status* outStatus);
+ 
+-- 
+2.55.0
+

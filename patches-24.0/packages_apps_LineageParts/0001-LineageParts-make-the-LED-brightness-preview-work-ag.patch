@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 04:39:07 +0100
+Subject: [PATCH 1/6] LineageParts: make the LED brightness preview work again
+
+The preview notification of the brightness sliders had no channel, so
+NotificationManager rejected every post ("No Channel found") and the LED
+never followed the slider. Post it on the LED dialog's silent channel
+with the force extras (color, brightness, always-on), which also makes
+each update re-light the LED while dragging.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I093c4da866401f28bfc824a2e70210a299723f06
+---
+ .../BrightnessPreference.java                 | 34 +++++++++++++------
+ 1 file changed, 24 insertions(+), 10 deletions(-)
+
+diff --git a/src/org/lineageos/lineageparts/notificationlight/BrightnessPreference.java b/src/org/lineageos/lineageparts/notificationlight/BrightnessPreference.java
+index 242e2c0..9247384 100644
+--- a/src/org/lineageos/lineageparts/notificationlight/BrightnessPreference.java
++++ b/src/org/lineageos/lineageparts/notificationlight/BrightnessPreference.java
+@@ -6,6 +6,7 @@
+ package org.lineageos.lineageparts.notificationlight;
+ 
+ import android.app.Notification;
++import android.app.NotificationChannel;
+ import android.app.NotificationManager;
+ import android.content.Context;
+ import android.content.DialogInterface;
+@@ -76,14 +77,19 @@ public class BrightnessPreference extends CustomDialogPreference<AlertDialog>
+ 
+         mNotificationManager = context.getSystemService(NotificationManager.class);
+ 
+-        // Force lights on when screen is on and also force maximum brightness.
+-        Bundle bundle = new Bundle();
+-        bundle.putBoolean(LineageNotification.EXTRA_FORCE_SHOW_LIGHTS, true);
+-        bundle.putInt(LineageNotification.EXTRA_FORCE_LIGHT_BRIGHTNESS, LIGHT_BRIGHTNESS_MAXIMUM);
+-
+-        mNotificationBuilder = new Notification.Builder(mContext);
+-        mNotificationBuilder.setExtras(bundle)
+-                .setContentTitle(mContext.getString(R.string.led_notification_title))
++        // Since Android O a notification without a channel is rejected, which left the LED
++        // preview dark. Share the silent channel of the LED color dialog.
++        final String channelId = mContext.getString(R.string.channel_light_settings_id);
++        final NotificationChannel channel = new NotificationChannel(channelId,
++                mContext.getString(R.string.channel_light_settings_name),
++                NotificationManager.IMPORTANCE_LOW);
++        channel.enableLights(true);
++        channel.enableVibration(false);
++        channel.setShowBadge(false);
++        mNotificationManager.createNotificationChannel(channel);
++
++        mNotificationBuilder = new Notification.Builder(mContext, channelId);
++        mNotificationBuilder.setContentTitle(mContext.getString(R.string.led_notification_title))
+                 .setContentText(mContext.getString(R.string.led_notification_text))
+                 .setSmallIcon(R.drawable.ic_settings_24dp)
+                 .setOngoing(true);
+@@ -204,8 +210,16 @@ public class BrightnessPreference extends CustomDialogPreference<AlertDialog>
+         mLedHandler.sendEmptyMessageDelayed(0, LED_UPDATE_DELAY_MS);
+ 
+         // Instead of canceling the notification, force it to update with the color.
+-        // Use a white light for a better preview of the brightness.
+-        int notificationColor = mLedColor | (mSeekBarBrightness << 24);
++        // The force extras make the LED follow every update (even with the screen on), not only
++        // the first post, so the brightness changes live while the slider moves.
++        final int notificationColor = 0xFF000000 | mLedColor;
++        final Bundle extras = new Bundle();
++        extras.putBoolean(LineageNotification.EXTRA_FORCE_SHOW_LIGHTS, true);
++        extras.putInt(LineageNotification.EXTRA_FORCE_COLOR, notificationColor);
++        extras.putInt(LineageNotification.EXTRA_FORCE_LIGHT_BRIGHTNESS, mSeekBarBrightness);
++        extras.putInt(LineageNotification.EXTRA_FORCE_LIGHT_ON_MS, 1);
++        extras.putInt(LineageNotification.EXTRA_FORCE_LIGHT_OFF_MS, 0);
++        mNotificationBuilder.setExtras(extras);
+         mNotificationBuilder.setLights(notificationColor, 1, 0);
+         mNotificationManager.notify(1, mNotificationBuilder.build());
+         mVisibleLedBrightness = mSeekBarBrightness;
+-- 
+2.55.0
+

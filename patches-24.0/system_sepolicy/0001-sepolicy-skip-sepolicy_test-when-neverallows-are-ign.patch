@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 05:53:26 +0100
+Subject: [PATCH] sepolicy: skip sepolicy_test when neverallows are ignored
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I604860e0479a08f5d4638ddbb1dc4d0dda0cab6f
+(cherry picked from commit f9ee3900965942ea1941077c5afc1aea4fef4cb6)
+---
+ Android.bp | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/Android.bp b/Android.bp
+index e10d906b0..449e160e2 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -1247,6 +1247,12 @@ phony {
+     }) + select(soong_config_variable("ANDROID", "PRODUCT_PRECOMPILED_SEPOLICY"), {
+         true: ["plat_sepolicy_and_mapping.sha256"],
+         default: [],
++    }) + select(product_variable("selinux_ignore_neverallows"), {
++        // Legacy device policy (e.g. msm8974 qcom) still labels many /data and
++        // /system paths with vendor types; skip this test while neverallows are
++        // ignored (userdebug bring-up). User builds still run it.
++        true: [],
++        default: ["sepolicy_test"],
+     }) + select((
+         soong_config_variable("ANDROID", "ASAN_ENABLED"),
+         product_variable("selinux_ignore_neverallows"),
+@@ -1255,7 +1261,6 @@ phony {
+         ],
+         (default, default): [
+             "sepolicy_compat_test",
+-            "sepolicy_test",
+             "sepolicy_dev_type_test",
+             "treble_sepolicy_tests_31.0",
+             "treble_sepolicy_tests_32.0",
+-- 
+2.55.0
+

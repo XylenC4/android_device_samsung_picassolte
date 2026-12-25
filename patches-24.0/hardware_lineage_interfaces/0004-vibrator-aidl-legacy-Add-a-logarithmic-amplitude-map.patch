@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 20:24:27 +0100
+Subject: [PATCH 4/5] vibrator: aidl-legacy: Add a logarithmic amplitude
+ mapping
+
+With ro.vendor.vibrator.amplitude_log_step set, the node value becomes
+max + step * log(amplitude) / log(base) (base from
+ro.vendor.vibrator.amplitude_log_base, default 1.4), floored at
+amplitude_min. Android's High/Medium/Low intensities scale amplitude by
+1, 1/1.4 and 1/1.96, so they land exactly one step apart.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I5a6c23a59863842212ff1d05590bafd133b00e50
+(cherry picked from commit 3a7ca064d5ca39059dfe3244f4471d9a3399f9b5)
+---
+ vibrator/aidl-legacy/Vibrator.cpp | 23 ++++++++++++++++++++---
+ vibrator/aidl-legacy/Vibrator.h   |  3 +++
+ 2 files changed, 23 insertions(+), 3 deletions(-)
+
+diff --git a/vibrator/aidl-legacy/Vibrator.cpp b/vibrator/aidl-legacy/Vibrator.cpp
+index e9587e6..660ce8e 100644
+--- a/vibrator/aidl-legacy/Vibrator.cpp
++++ b/vibrator/aidl-legacy/Vibrator.cpp
+@@ -49,6 +49,10 @@ Vibrator::Vibrator() {
+     // amplitude_min + (amplitude_max - amplitude_min) * a^amplitude_exp. The framework's
+     // intensity steps scale the amplitude by 1/1.4 and 1/1.96, so min and exp pick where the
+     // Medium and Low settings land (e.g. 9, 50, 2.0 -> High 50, Medium 30, Low 20).
++    // With amplitude_log_step > 0 the mapping is logarithmic instead: every factor of
++    // amplitude_log_base (default 1.4, the framework's step between intensity levels) lowers
++    // the value by amplitude_log_step, never below amplitude_min, so the levels are evenly
++    // spaced (e.g. max 70, step 20 -> High 70, Medium 50, Low 30).
+     std::string node = ::android::base::GetProperty("ro.vendor.vibrator.amplitude_node", "");
+     if (!node.empty() && access(node.c_str(), W_OK) == 0) {
+         mAmplitudeNode = node;
+@@ -57,8 +61,14 @@ Vibrator::Vibrator() {
+         mAmplitudeExp = std::stof(
+                 ::android::base::GetProperty("ro.vendor.vibrator.amplitude_exp", "1.0"));
+         if (!(mAmplitudeExp > 0.0f)) mAmplitudeExp = 1.0f;
+-        ALOGI("Amplitude control through %s (min %d, max %d, exponent %.2f)", node.c_str(),
+-              mAmplitudeMin, mAmplitudeMax, mAmplitudeExp);
++        mAmplitudeLogStep =
++                ::android::base::GetIntProperty("ro.vendor.vibrator.amplitude_log_step", 0);
++        mAmplitudeLogBase = std::stof(
++                ::android::base::GetProperty("ro.vendor.vibrator.amplitude_log_base", "1.4"));
++        if (!(mAmplitudeLogBase > 1.0f)) mAmplitudeLogBase = 1.4f;
++        ALOGI("Amplitude control through %s (min %d, max %d, exponent %.2f, log step %d "
++              "base %.2f)", node.c_str(), mAmplitudeMin, mAmplitudeMax, mAmplitudeExp,
++              mAmplitudeLogStep, mAmplitudeLogBase);
+     } else if (!node.empty()) {
+         ALOGE("Amplitude node %s is not writable", node.c_str());
+     }
+@@ -123,9 +133,16 @@ ndk::ScopedAStatus Vibrator::setAmplitude(float amplitude) {
+     if (amplitude <= 0.0f || amplitude > 1.0f) {
+         return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
+     }
+-    int value = mAmplitudeMin + static_cast<int>(std::lround(
++    int value;
++    if (mAmplitudeLogStep > 0) {
++        value = static_cast<int>(std::lround(
++                mAmplitudeMax + mAmplitudeLogStep * std::log(amplitude) / std::log(mAmplitudeLogBase)));
++        if (value < mAmplitudeMin) value = mAmplitudeMin;
++    } else {
++        value = mAmplitudeMin + static_cast<int>(std::lround(
+                                         (mAmplitudeMax - mAmplitudeMin) *
+                                         std::pow(amplitude, mAmplitudeExp)));
++    }
+     if (!::android::base::WriteStringToFile(std::to_string(value), mAmplitudeNode)) {
+         ALOGE("Failed to write %d to %s", value, mAmplitudeNode.c_str());
+         return ndk::ScopedAStatus::fromServiceSpecificError(errno);
+diff --git a/vibrator/aidl-legacy/Vibrator.h b/vibrator/aidl-legacy/Vibrator.h
+index ff1f4eb..e8857c1 100644
+--- a/vibrator/aidl-legacy/Vibrator.h
++++ b/vibrator/aidl-legacy/Vibrator.h
+@@ -63,6 +63,9 @@ private:
+     int mAmplitudeMin = 1;
+     int mAmplitudeMax = 100;
+     float mAmplitudeExp = 1.0f;
++    // Logarithmic mapping (used when the step is > 0): value drop per factor of the base.
++    int mAmplitudeLogStep = 0;
++    float mAmplitudeLogBase = 1.4f;
+ };
+ 
+ } // namespace vibrator
+-- 
+2.55.0
+

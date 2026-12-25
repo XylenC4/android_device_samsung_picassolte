@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 07:56:36 +0100
+Subject: [PATCH 42/77] policy: Optionally keep the hardware home key with the
+ forced navbar
+
+With the on-screen navigation bar turned on in place of the hardware
+keys, the built-in home, back, menu... keys are dropped. Let the home
+key through when LineageSettings.Secure.NAVBAR_KEEP_HOME_KEY is on, so
+the physical home button keeps working (with its long press and double
+tap actions) next to the navigation bar. DisplayPolicy watches the
+setting next to FORCE_SHOW_NAVBAR.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I34961232ea967d890ca78a20b0064ba72e927df7
+---
+ .../server/policy/PhoneWindowManager.java     |  8 ++++-
+ .../com/android/server/wm/DisplayPolicy.java  | 32 ++++++++++++++++---
+ 2 files changed, 34 insertions(+), 6 deletions(-)
+
+diff --git a/services/core/java/com/android/server/policy/PhoneWindowManager.java b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+index d6124efbe..2b6bbd2ec 100644
+--- a/services/core/java/com/android/server/policy/PhoneWindowManager.java
++++ b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+@@ -7238,11 +7238,17 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+      * navigation bar (LineageSettings.System.FORCE_SHOW_NAVBAR).
+      * @param event the key event being queued.
+      * @return true if the event should be dropped. Virtual (navigation bar), injected and
+-     *         external-keyboard keys are never dropped.
++     *         external-keyboard keys are never dropped, nor the home key when the user kept it
++     *         working (LineageSettings.Secure.NAVBAR_KEEP_HOME_KEY).
+      */
+     private boolean isDisabledHardwareNavKey(KeyEvent event) {
+         switch (event.getKeyCode()) {
+             case KeyEvent.KEYCODE_HOME:
++                if (mDefaultDisplayPolicy != null
++                        && mDefaultDisplayPolicy.isLineageHomeKeyKept()) {
++                    return false;
++                }
++                break;
+             case KeyEvent.KEYCODE_BACK:
+             case KeyEvent.KEYCODE_MENU:
+             case KeyEvent.KEYCODE_APP_SWITCH:
+diff --git a/services/core/java/com/android/server/wm/DisplayPolicy.java b/services/core/java/com/android/server/wm/DisplayPolicy.java
+index 1240ce037..b49bad423 100644
+--- a/services/core/java/com/android/server/wm/DisplayPolicy.java
++++ b/services/core/java/com/android/server/wm/DisplayPolicy.java
+@@ -279,6 +279,9 @@ public class DisplayPolicy {
+     // Lineage: Settings > Buttons > Navigation bar (FORCE_SHOW_NAVBAR) is on, so a device with
+     // hardware keys also gets the on-screen navigation bar (default display only).
+     private volatile boolean mLineageForceNavbar;
++    // Lineage: with the forced navigation bar, the user kept the hardware home button working
++    // (LineageSettings.Secure.NAVBAR_KEEP_HOME_KEY).
++    private volatile boolean mLineageKeepHomeKey;
+     // Can the navigation bar ever move to the side?
+     private volatile boolean mNavigationBarCanMove;
+     private volatile boolean mNavigationBarAlwaysShowOnSideGesture;
+@@ -764,8 +767,10 @@ public class DisplayPolicy {
+     }
+ 
+     /**
+-     * Watches LineageSettings.System.FORCE_SHOW_NAVBAR and keeps {@link #mLineageForceNavbar}
+-     * in sync, so {@link #hasNavigationBar()} reports the forced on-screen navigation bar.
++     * Watches LineageSettings.System.FORCE_SHOW_NAVBAR and LineageSettings.Secure
++     * .NAVBAR_KEEP_HOME_KEY and keeps {@link #mLineageForceNavbar} and
++     * {@link #mLineageKeepHomeKey} in sync, so {@link #hasNavigationBar()} reports the forced
++     * on-screen navigation bar and the key policy knows whether the home button stays on.
+      * Takes no parameters and returns nothing.
+      */
+     private void registerLineageForceNavbarObserver() {
+@@ -778,20 +783,27 @@ public class DisplayPolicy {
+         mContext.getContentResolver().registerContentObserver(
+                 LineageSettings.System.getUriFor(LineageSettings.System.FORCE_SHOW_NAVBAR),
+                 false /* notifyForDescendants */, observer, UserHandle.USER_ALL);
++        mContext.getContentResolver().registerContentObserver(
++                LineageSettings.Secure.getUriFor(LineageSettings.Secure.NAVBAR_KEEP_HOME_KEY),
++                false /* notifyForDescendants */, observer, UserHandle.USER_ALL);
+         updateLineageForceNavbar();
+     }
+ 
+     /**
+-     * Re-reads FORCE_SHOW_NAVBAR for the current user into {@link #mLineageForceNavbar}.
+-     * Takes no parameters and returns nothing; a failed read keeps the previous value.
++     * Re-reads FORCE_SHOW_NAVBAR and NAVBAR_KEEP_HOME_KEY for the current user into
++     * {@link #mLineageForceNavbar} and {@link #mLineageKeepHomeKey}.
++     * Takes no parameters and returns nothing; a failed read keeps the previous values.
+      */
+     private void updateLineageForceNavbar() {
+         try {
+             mLineageForceNavbar = LineageSettings.System.getIntForUser(
+                     mContext.getContentResolver(), LineageSettings.System.FORCE_SHOW_NAVBAR,
+                     0, UserHandle.USER_CURRENT) == 1;
++            mLineageKeepHomeKey = LineageSettings.Secure.getIntForUser(
++                    mContext.getContentResolver(), LineageSettings.Secure.NAVBAR_KEEP_HOME_KEY,
++                    0, UserHandle.USER_CURRENT) == 1;
+         } catch (RuntimeException e) {
+-            Slog.w(TAG, "Unable to read FORCE_SHOW_NAVBAR", e);
++            Slog.w(TAG, "Unable to read FORCE_SHOW_NAVBAR / NAVBAR_KEEP_HOME_KEY", e);
+         }
+     }
+ 
+@@ -856,6 +868,16 @@ public class DisplayPolicy {
+         return mDisplayContent.isDefaultDisplay && mLineageForceNavbar;
+     }
+ 
++    /**
++     * Tells whether the user kept the hardware home button working alongside the forced
++     * on-screen navigation bar (LineageSettings.Secure.NAVBAR_KEEP_HOME_KEY).
++     * Takes no parameters.
++     * @return true if the hardware home key should not be turned off with the other keys.
++     */
++    public boolean isLineageHomeKeyKept() {
++        return mLineageKeepHomeKey;
++    }
++
+     void updateHasNavigationBarIfNeeded() {
+         if (!DesktopExperienceFlags.ENABLE_DISPLAY_CONTENT_MODE_MANAGEMENT.isTrue()) {
+             Slog.e(TAG, "mHasNavigationBar shouldn't be updated when the flag is off.");
+-- 
+2.55.0
+

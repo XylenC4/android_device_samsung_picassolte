@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: eirikr <151315375+Oichkatzelesfrettschen@users.noreply.github.com>
+Date: Mon, 28 Sep 2026 21:05:29 -0700
+Subject: [PATCH 62/77] camera2 legacy: cap still sensitivity at the HAL1
+ iso-values ceiling
+
+The HTC HAL1 writes the requested or auto-exposure ISO to EXIF up to 3200,
+while the sensor applies at most the gain of its largest iso-values entry
+(ISO1600): on a lit scene camera 0 raw at iso-st 3200 equals its ISO 1600
+signal within 0.8%, and an auto-exposure still with EXIF ISO 3200 matches a
+manual ISO 1600 raw at the same shutter within the 1/11 s rounding. The
+still-result path now reads the iso-values ceiling at configure time and
+reports SENSOR_SENSITIVITY no higher than it. javac -Xlint:all over both
+files reports the three deprecation warnings the base files already carry.
+
+Assisted-by: Claude Code (claude-opus-5-5)
+(cherry picked from commit 7da48fd4ad4947c0f3e7355e3d0cb4ed2a6c6a1e)
+(cherry picked from commit 976e293b9c947919579bfacfcd52c0e50e470e50)
+(cherry picked from commit fbf86812b04e06a02f6459e3c45b605c55c254a5)
+---
+ .../camera2/legacy/LegacyResultMapper.java    | 38 ++++++++++++++++++-
+ .../camera2/legacy/RequestThreadManager.java  |  5 ++-
+ 2 files changed, 40 insertions(+), 3 deletions(-)
+
+diff --git a/core/java/android/hardware/camera2/legacy/LegacyResultMapper.java b/core/java/android/hardware/camera2/legacy/LegacyResultMapper.java
+index a22d97148..7cdbd9afe 100644
+--- a/core/java/android/hardware/camera2/legacy/LegacyResultMapper.java
++++ b/core/java/android/hardware/camera2/legacy/LegacyResultMapper.java
+@@ -91,16 +91,50 @@ public class LegacyResultMapper {
+             }
+         }
+ 
++        /**
++         * Returns the largest numeric entry of the HAL1 {@code iso-values} list
++         * ({@code ISO100} through {@code ISO1600} and the like), or 0 when the
++         * list is absent or carries no numeric entry.
++         */
++        static int sensitivityCeiling(Camera.Parameters params) {
++            String values = params == null ? null : params.get("iso-values");
++            if (values == null) {
++                return 0;
++            }
++            int ceiling = 0;
++            for (String v : values.split(",")) {
++                v = v.trim();
++                if (!v.startsWith("ISO")) {
++                    continue;
++                }
++                try {
++                    ceiling = Math.max(ceiling, Integer.parseInt(v.substring(3)));
++                } catch (NumberFormatException e) {
++                    // Named modes such as ISO_HJR carry no gain value.
++                }
++            }
++            return ceiling;
++        }
++
+         /**
+          * Sets sensor.exposureTime, sensor.sensitivity and, on a camera with a
+          * flash unit, flash.state from the EXIF values that are present.
++         *
++         * <p>The HTC HAL1 writes the requested or auto-exposure ISO to EXIF,
++         * above the largest {@code iso-values} entry, while the sensor applies
++         * at most that entry's gain; {@code sensitivityCeiling} (0 for none)
++         * caps the reported sensitivity at the applied gain.
++         * htc-workbench evidence/camera-dark-frame-read-noise-107-20260928
++         * carries the measurement.</p>
+          */
+-        void apply(CameraMetadataNative result, CameraCharacteristics characteristics) {
++        void apply(CameraMetadataNative result, CameraCharacteristics characteristics,
++                int sensitivityCeiling) {
+             if (mExposureTimeNs > 0) {
+                 result.set(SENSOR_EXPOSURE_TIME, mExposureTimeNs);
+             }
+             if (mSensitivity > 0) {
+-                result.set(SENSOR_SENSITIVITY, mSensitivity);
++                result.set(SENSOR_SENSITIVITY, sensitivityCeiling > 0
++                        ? Math.min(mSensitivity, sensitivityCeiling) : mSensitivity);
+             }
+             // EXIF Flash bit 0 records whether the flash fired for this frame.
+             if (mFlash >= 0 && Boolean.TRUE.equals(
+diff --git a/core/java/android/hardware/camera2/legacy/RequestThreadManager.java b/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
+index 2f7c9e04e..a66fb223e 100644
+--- a/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
++++ b/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
+@@ -251,6 +251,8 @@ public class RequestThreadManager {
+     private final Object mStillExifLock = new Object();
+     private RequestHolder mStillExifHolder;
+     private LegacyResultMapper.StillExif mStillExif;
++    // Largest gain the HAL1 applies, from its iso-values list; 0 when unknown.
++    private int mSensitivityCeiling;
+ 
+     /**
+      * Applies the EXIF sensor values of the JPEG {@code holder} produced to its
+@@ -268,7 +270,7 @@ public class RequestThreadManager {
+             mStillExif = null;
+         }
+         if (exif != null) {
+-            exif.apply(result, mCharacteristics);
++            exif.apply(result, mCharacteristics, mSensitivityCeiling);
+         }
+     }
+ 
+@@ -652,6 +654,7 @@ public class RequestThreadManager {
+                 CameraDeviceImpl.CameraDeviceCallbacks.ERROR_CAMERA_DEVICE);
+             return;
+         }
++        mSensitivityCeiling = LegacyResultMapper.StillExif.sensitivityCeiling(mParams);
+ 
+         if (mRecordOutput != null) {
+             /*
+-- 
+2.55.0
+

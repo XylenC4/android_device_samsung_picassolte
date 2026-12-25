@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 23:27:51 +0100
+Subject: [PATCH 12/12] stagefright: record padded raw YUV camera frames
+ without green rows
+
+With ro.camera.record_force_yuv the HAL1 video frames reach the encoder
+as raw NV12 through MediaCodecSource. The msm8974 QCamera video stream
+is venus-aligned (chroma plane at row 1088 for 1080p), but CameraSource
+declared the frames tightly packed, and the venus OMX encoder reads
+packed frames whatever slice-height it is configured with (it echoes the
+requested value). The chroma plane was read 8 rows early: the first 16
+rows of every 1080p video were green.
+
+- CameraSource: with ro.camera.record_yuv_venus_layout set, declare the
+  real layout (stride aligned to 128, slice height to 32).
+- MediaCodecSource: when a raw NV12 source declares a padded layout,
+  configure the encoder for packed input and pack each frame row by row
+  (falls back to the plain copy if a buffer is too small).
+
+Tested on hlte with Open Camera: 1920x1080 30 fps recordings have no
+green edge and correctly aligned colours.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ia02b39b18dc926a387504747b94720e2fdf7f956
+(cherry picked from commit dde24a712cc051420b67e603aff8e6109c235997)
+---
+ media/libstagefright/CameraSource.cpp         | 16 ++++-
+ media/libstagefright/MediaCodecSource.cpp     | 65 ++++++++++++++++++-
+ .../media/stagefright/MediaCodecSource.h      |  5 ++
+ 3 files changed, 83 insertions(+), 3 deletions(-)
+
+diff --git a/media/libstagefright/CameraSource.cpp b/media/libstagefright/CameraSource.cpp
+index aeaa7db9fe..83d85f033c 100644
+--- a/media/libstagefright/CameraSource.cpp
++++ b/media/libstagefright/CameraSource.cpp
+@@ -736,13 +736,25 @@ status_t CameraSource::initWithCameraAccess(
+ 
+     // XXX: query camera for the stride and slice height
+     // when the capability becomes available.
++    int32_t stride = mVideoSize.width;
++    int32_t sliceHeight = mVideoSize.height;
++    // Raw YUV frames from a Qualcomm HAL1 video stream use the venus NV12 layout
++    // (msm_media_info.h: stride aligned to 128, scanlines to 32). Declared as tightly
++    // packed, the encoder read the chroma plane early and the top rows came out green
++    // (16 rows at 1080p).
++    if (forceYuv && property_get_bool("ro.camera.record_yuv_venus_layout", false)) {
++        stride = (stride + 127) & ~127;
++        sliceHeight = (sliceHeight + 31) & ~31;
++        ALOGI("%s: raw video frames %dx%d use the venus layout: stride %d, slice height %d",
++                __FUNCTION__, mVideoSize.width, mVideoSize.height, stride, sliceHeight);
++    }
+     mMeta = new MetaData;
+     mMeta->setCString(kKeyMIMEType,  MEDIA_MIMETYPE_VIDEO_RAW);
+     mMeta->setInt32(kKeyColorFormat, mColorFormat);
+     mMeta->setInt32(kKeyWidth,       mVideoSize.width);
+     mMeta->setInt32(kKeyHeight,      mVideoSize.height);
+-    mMeta->setInt32(kKeyStride,      mVideoSize.width);
+-    mMeta->setInt32(kKeySliceHeight, mVideoSize.height);
++    mMeta->setInt32(kKeyStride,      stride);
++    mMeta->setInt32(kKeySliceHeight, sliceHeight);
+     mMeta->setInt32(kKeyFrameRate,   mVideoFrameRate);
+     return OK;
+ }
+diff --git a/media/libstagefright/MediaCodecSource.cpp b/media/libstagefright/MediaCodecSource.cpp
+index 53fc4372c4..a4feb87220 100644
+--- a/media/libstagefright/MediaCodecSource.cpp
++++ b/media/libstagefright/MediaCodecSource.cpp
+@@ -469,6 +469,11 @@ MediaCodecSource::MediaCodecSource(
+       mSetEncoderFormat(false),
+       mEncoderFormat(0),
+       mEncoderDataSpace(0),
++      mPackNv12Input(false),
++      mSrcWidth(0),
++      mSrcHeight(0),
++      mSrcStride(0),
++      mSrcSliceHeight(0),
+       mPersistentSurface(persistentSurface),
+       mInputBufferTimeOffsetUs(0),
+       mFirstSampleSystemTimeUs(-1LL),
+@@ -545,6 +550,27 @@ status_t MediaCodecSource::initEncoder() {
+     CHECK(mOutputFormat->findString("mime", &outputMIME));
+     mIsVideo = outputMIME.startsWithIgnoreCase("video/");
+ 
++    // A raw NV12 source (camera YUV) may declare a padded layout, e.g. a Qualcomm HAL1 video
++    // stream with the chroma plane at row 1088 for 1080p. Encoders handle a packed layout
++    // reliably (the venus OMX encoder echoes any slice-height but reads packed frames), so
++    // configure the encoder for packed input and pack each frame in feedEncoderInputBuffers().
++    int32_t srcColorFormat = 0;
++    if (mIsVideo && !(mFlags & FLAG_USE_SURFACE_INPUT)
++            && mOutputFormat->findInt32("color-format", &srcColorFormat)
++            && srcColorFormat == COLOR_FormatYUV420SemiPlanar
++            && mOutputFormat->findInt32("width", &mSrcWidth)
++            && mOutputFormat->findInt32("height", &mSrcHeight)
++            && mOutputFormat->findInt32("stride", &mSrcStride)
++            && mOutputFormat->findInt32("slice-height", &mSrcSliceHeight)
++            && mSrcStride >= mSrcWidth && mSrcSliceHeight >= mSrcHeight
++            && (mSrcStride != mSrcWidth || mSrcSliceHeight != mSrcHeight)) {
++        mPackNv12Input = true;
++        mOutputFormat->setInt32("stride", mSrcWidth);
++        mOutputFormat->setInt32("slice-height", mSrcHeight);
++        ALOGI("packing NV12 %dx%d input (stride %d, slice height %d) for the encoder",
++                mSrcWidth, mSrcHeight, mSrcStride, mSrcSliceHeight);
++    }
++
+     AString name;
+     status_t err = NO_INIT;
+     if (mOutputFormat->findString("testing-name", &name)) {
+@@ -745,6 +771,34 @@ void MediaCodecSource::resume(int64_t resumeStartTimeUs) {
+     }
+ }
+ 
++/**
++ * Copies one NV12 frame from the source's padded layout (mSrcStride x mSrcSliceHeight) into a
++ * tightly packed one (width x height, chroma plane right after the luma rows).
++ * @param src source frame.
++ * @param srcSize bytes in the source frame.
++ * @param dst encoder input buffer.
++ * @param dstCapacity size of the encoder input buffer.
++ * @return bytes written, or 0 if the frame or the buffer is too small (the caller then falls
++ *         back to a plain copy).
++ */
++size_t MediaCodecSource::packNv12(
++        const uint8_t *src, size_t srcSize, uint8_t *dst, size_t dstCapacity) {
++    const size_t w = mSrcWidth, h = mSrcHeight, uvRows = (h + 1) / 2;
++    const size_t srcStride = mSrcStride;
++    const size_t srcUv = srcStride * (size_t)mSrcSliceHeight;
++    const size_t dstSize = w * (h + uvRows);
++    if (srcSize < srcUv + srcStride * (uvRows - 1) + w || dstCapacity < dstSize) {
++        return 0;
++    }
++    for (size_t y = 0; y < h; y++) {
++        memcpy(dst + y * w, src + y * srcStride, w);
++    }
++    for (size_t y = 0; y < uvRows; y++) {
++        memcpy(dst + (h + y) * w, src + srcUv + y * srcStride, w);
++    }
++    return dstSize;
++}
++
+ status_t MediaCodecSource::feedEncoderInputBuffers() {
+     MediaBufferBase* mbuf = NULL;
+     while (!mAvailEncoderInputIndices.empty() && mPuller->readBuffer(&mbuf)) {
+@@ -802,7 +856,16 @@ status_t MediaCodecSource::feedEncoderInputBuffers() {
+ 
+             size = mbuf->size();
+ 
+-            memcpy(inbuf->data(), mbuf->data(), size);
++            size_t packedSize = 0;
++            if (mPackNv12Input) {
++                packedSize = packNv12(static_cast<const uint8_t *>(mbuf->data()), size,
++                        inbuf->data(), inbuf->capacity());
++            }
++            if (packedSize > 0) {
++                size = packedSize;
++            } else {
++                memcpy(inbuf->data(), mbuf->data(), size);
++            }
+ 
+             if (mIsVideo) {
+                 int32_t ds = 0;
+diff --git a/media/libstagefright/include/media/stagefright/MediaCodecSource.h b/media/libstagefright/include/media/stagefright/MediaCodecSource.h
+index 0c137ee074..7ce3d24fed 100644
+--- a/media/libstagefright/include/media/stagefright/MediaCodecSource.h
++++ b/media/libstagefright/include/media/stagefright/MediaCodecSource.h
+@@ -139,6 +139,11 @@ private:
+     bool mSetEncoderFormat;
+     int32_t mEncoderFormat;
+     int32_t mEncoderDataSpace;
++
++    // Raw NV12 source with a padded layout, packed for the encoder (see packNv12)
++    bool mPackNv12Input;
++    int32_t mSrcWidth, mSrcHeight, mSrcStride, mSrcSliceHeight;
++    size_t packNv12(const uint8_t *src, size_t srcSize, uint8_t *dst, size_t dstCapacity);
+     sp<AMessage> mEncoderActivityNotify;
+     sp<MediaSurfaceType> mSurface;
+     sp<PersistentSurface> mPersistentSurface;
+-- 
+2.55.0
+

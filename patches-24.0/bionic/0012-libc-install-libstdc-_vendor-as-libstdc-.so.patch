@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 16:06:05 +0100
+Subject: [PATCH 12/15] libc: install libstdc++_vendor as libstdc++.so
+
+Legacy vendor blobs link against libstdc++.so, which vendor processes
+cannot load from /system.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I6a560f0d4e9a68cf5c0df0fbb91f27939b7729d4
+---
+ libc/Android.bp | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/libc/Android.bp b/libc/Android.bp
+index 7df3cde57..d0d4c1781 100644
+--- a/libc/Android.bp
++++ b/libc/Android.bp
+@@ -2043,6 +2043,8 @@ cc_library {
+ cc_library_shared {
+     name: "libstdc++_vendor",
+     defaults: ["libstdc++_defaults"],
++    // Old vendor blobs have DT_NEEDED libstdc++.so.
++    stem: "libstdc++",
+     soc_specific: true,
+ }
+ 
+-- 
+2.55.0
+

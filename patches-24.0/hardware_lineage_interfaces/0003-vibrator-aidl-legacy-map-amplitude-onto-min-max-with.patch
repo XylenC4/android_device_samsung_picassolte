@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 05:14:28 +0100
+Subject: [PATCH 3/5] vibrator: aidl-legacy: map amplitude onto [min, max] with
+ the curve
+
+Write amplitude_min + (amplitude_max - amplitude_min) * a^exp instead of
+flooring max * a^exp at min, so a device can place the framework's
+Low/Medium/High steps (x0.51/x0.71/x1) on chosen strength values.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I13db3338dba17ccaaf1c6a668b3faa5598fa5d57
+(cherry picked from commit 9d36a3af8223069c5cd0ceef93380c45d555ef8e)
+---
+ vibrator/aidl-legacy/Vibrator.cpp | 10 ++++++----
+ vibrator/aidl-legacy/Vibrator.h   |  2 +-
+ 2 files changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/vibrator/aidl-legacy/Vibrator.cpp b/vibrator/aidl-legacy/Vibrator.cpp
+index c1849c2..e9587e6 100644
+--- a/vibrator/aidl-legacy/Vibrator.cpp
++++ b/vibrator/aidl-legacy/Vibrator.cpp
+@@ -46,8 +46,9 @@ Vibrator::Vibrator() {
+ 
+     // Optional amplitude control: a sysfs node taking an integer strength, e.g. Samsung's
+     // /sys/class/timed_output/vibrator/pwm_value (0-100). Amplitude a in (0, 1] is written as
+-    // amplitude_max * a^amplitude_exp, never below amplitude_min. An exponent above 1 spreads
+-    // the framework's intensity steps (x0.71, x0.51) further apart, as the motor needs.
++    // amplitude_min + (amplitude_max - amplitude_min) * a^amplitude_exp. The framework's
++    // intensity steps scale the amplitude by 1/1.4 and 1/1.96, so min and exp pick where the
++    // Medium and Low settings land (e.g. 9, 50, 2.0 -> High 50, Medium 30, Low 20).
+     std::string node = ::android::base::GetProperty("ro.vendor.vibrator.amplitude_node", "");
+     if (!node.empty() && access(node.c_str(), W_OK) == 0) {
+         mAmplitudeNode = node;
+@@ -122,8 +123,9 @@ ndk::ScopedAStatus Vibrator::setAmplitude(float amplitude) {
+     if (amplitude <= 0.0f || amplitude > 1.0f) {
+         return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
+     }
+-    int value = static_cast<int>(std::lround(mAmplitudeMax * std::pow(amplitude, mAmplitudeExp)));
+-    if (value < mAmplitudeMin) value = mAmplitudeMin;
++    int value = mAmplitudeMin + static_cast<int>(std::lround(
++                                        (mAmplitudeMax - mAmplitudeMin) *
++                                        std::pow(amplitude, mAmplitudeExp)));
+     if (!::android::base::WriteStringToFile(std::to_string(value), mAmplitudeNode)) {
+         ALOGE("Failed to write %d to %s", value, mAmplitudeNode.c_str());
+         return ndk::ScopedAStatus::fromServiceSpecificError(errno);
+diff --git a/vibrator/aidl-legacy/Vibrator.h b/vibrator/aidl-legacy/Vibrator.h
+index 0629dee..ff1f4eb 100644
+--- a/vibrator/aidl-legacy/Vibrator.h
++++ b/vibrator/aidl-legacy/Vibrator.h
+@@ -59,7 +59,7 @@ private:
+     vibrator_device_t *mDevice;
+     // Sysfs strength node from ro.vendor.vibrator.amplitude_node; empty = no amplitude control.
+     std::string mAmplitudeNode;
+-    // Node value for amplitude 1.0, the floor for small amplitudes, and the curve exponent.
++    // Node value as amplitude -> 0 (min) and at 1.0 (max), and the curve exponent.
+     int mAmplitudeMin = 1;
+     int mAmplitudeMax = 100;
+     float mAmplitudeExp = 1.0f;
+-- 
+2.55.0
+

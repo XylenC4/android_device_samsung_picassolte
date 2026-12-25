@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 03:38:58 +0100
+Subject: [PATCH 39/77] PowerManagerService: Keep the proximity sensor warm for
+ the wake check
+
+The proximity check on wake (Lineage PROXIMITY_ON_WAKE) registers a
+listener and trusts the first event. On hlte the Samsung sensor hub
+reports a stale far (8.0) when the sensor is switched on from cold, so
+the check always passed and a covered phone woke up anyway. It only
+worked when Doze's pocket gesture happened to keep the sensor on while
+the screen was off (its registration history shows exactly that: Doze
+registers at every screen-off and unregisters at screen-on).
+
+While the device is not interactive and the check is enabled, keep a
+passive proximity listener registered (SENSOR_DELAY_NORMAL). The check
+then gets the sensor's current reading at once, which also removes the
+wait for a first measurement. The sensor is rated 0.75 mA (about 6 mAh
+over a night).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Iaf864e79ba870cc0c9806a5263c170111e736078
+---
+ .../server/power/PowerManagerService.java     | 50 +++++++++++++++++++
+ 1 file changed, 50 insertions(+)
+
+diff --git a/services/core/java/com/android/server/power/PowerManagerService.java b/services/core/java/com/android/server/power/PowerManagerService.java
+index 639a6b81e..e4676c411 100644
+--- a/services/core/java/com/android/server/power/PowerManagerService.java
++++ b/services/core/java/com/android/server/power/PowerManagerService.java
+@@ -1303,6 +1303,9 @@ public final class PowerManagerService extends SystemService
+     private Sensor mProximitySensor;
+     private SensorEventListener mProximityListener;
+     private PowerManager.WakeLock mProximityWakeLock;
++    // Keeps the proximity sensor running while not interactive (see updateProximityKeepWarmLocked)
++    private volatile boolean mProximityKeepWarm;
++    private SensorEventListener mProximityKeepWarmListener;
+ 
+     public PowerManagerService(Context context) {
+         this(context, new Injector());
+@@ -1824,6 +1827,7 @@ public final class PowerManagerService extends SystemService
+         mProximityWakeEnabled = LineageSettings.System.getIntForUser(resolver,
+                 LineageSettings.System.PROXIMITY_ON_WAKE,
+                 mProximityWakeEnabledByDefaultConfig ? 1 : 0, UserHandle.USER_CURRENT) == 1;
++        updateProximityKeepWarmLocked();
+ 
+         mButtonTimeout = LineageSettings.Secure.getIntForUser(resolver,
+                 LineageSettings.Secure.BUTTON_BACKLIGHT_TIMEOUT,
+@@ -2725,6 +2729,7 @@ public final class PowerManagerService extends SystemService
+             mWakefulnessRaw = newWakefulness;
+             mWakefulnessChanging = true;
+             mDirty |= DIRTY_WAKEFULNESS;
++            updateProximityKeepWarmLocked();
+ 
+             // This is only valid while we are in wakefulness dozing. Set to false otherwise.
+             mDozeStartInProgress &= (newWakefulness == WAKEFULNESS_DOZING);
+@@ -8597,6 +8602,51 @@ public final class PowerManagerService extends SystemService
+         }
+     }
+ 
++    /**
++     * Keeps the proximity sensor running while the device is not interactive, when the
++     * proximity check on wake is enabled. Some sensors (Samsung sensor hubs) switched on from
++     * cold first report a stale "far", so the check in runPostProximityCheck always passed
++     * unless something else (e.g. a pocket gesture) happened to keep the sensor on. A sensor
++     * that is already running hands a new listener its current reading at once, which also
++     * spares the wake-up the wait for a first measurement. Must be called with mLock held.
++     */
++    private void updateProximityKeepWarmLocked() {
++        final boolean keep = mProximityWakeSupported && mProximityWakeEnabled
++                && mProximitySensor != null && mSensorManager != null
++                && !PowerManagerInternal.isInteractive(getGlobalWakefulnessLocked());
++        if (keep == mProximityKeepWarm) {
++            return;
++        }
++        mProximityKeepWarm = keep;
++        mHandler.post(this::applyProximityKeepWarm);
++    }
++
++    /**
++     * Registers or unregisters the keep-warm proximity listener to match mProximityKeepWarm
++     * (runs on mHandler, outside mLock: sensor registration is a binder call).
++     */
++    private void applyProximityKeepWarm() {
++        final boolean keep = mProximityKeepWarm;
++        if (keep && mProximityKeepWarmListener == null) {
++            mProximityKeepWarmListener = new SensorEventListener() {
++                @Override
++                public void onSensorChanged(SensorEvent event) {
++                    // Nothing to do: keeping the sensor active is the point.
++                }
++
++                @Override
++                public void onAccuracyChanged(Sensor sensor, int accuracy) {
++                    // Do nothing
++                }
++            };
++            mSensorManager.registerListener(mProximityKeepWarmListener, mProximitySensor,
++                    SensorManager.SENSOR_DELAY_NORMAL, mHandler);
++        } else if (!keep && mProximityKeepWarmListener != null) {
++            mSensorManager.unregisterListener(mProximityKeepWarmListener);
++            mProximityKeepWarmListener = null;
++        }
++    }
++
+     private void runWithProximityCheck(final Runnable r) {
+         if (mHandler.hasMessages(MSG_WAKE_UP)) {
+             // A message is already queued
+-- 
+2.55.0
+

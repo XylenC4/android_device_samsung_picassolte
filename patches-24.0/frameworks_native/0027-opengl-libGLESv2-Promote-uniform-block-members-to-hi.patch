@@ -1,0 +1,204 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Wunder Wungiel <dredlok706@proton.me>
+Date: Tue, 17 Nov 2026 22:20:23 +0100
+Subject: [PATCH 27/35] opengl: libGLESv2: Promote uniform block members to
+ highp for Adreno 3xx
+
+Adreno 3xx drivers read mediump std140 uniform block members as 0 in
+fragment shaders when the member's offset is not a multiple of 16 (e.g. a
+float right after a vec2); members that start a vec4 slot read fine, highp
+members always do.
+
+Flutter/Impeller declares its FragInfo members without a precision
+qualifier under `precision mediump float`, so e.g. the SDF circle shader
+sees radius 0 and draws nothing (Material 3 switch thumbs missing).
+
+Add a third glShaderSource quirk for Adreno 3xx that makes every
+float/int-family member of every uniform block highp. Uniform blocks only
+exist in GLSL ES 3.00+, where highp is always available.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I9cfa8044df2045ee3887568e550347dae0d8a097
+---
+ opengl/libs/GLES2/gl2.cpp            | 25 ++++++++--
+ opengl/libs/GLES2/shader_rewrite.cpp | 69 ++++++++++++++++++++++++++++
+ opengl/libs/GLES2/shader_rewrite.h   | 11 +++++
+ 3 files changed, 100 insertions(+), 5 deletions(-)
+
+diff --git a/opengl/libs/GLES2/gl2.cpp b/opengl/libs/GLES2/gl2.cpp
+index 0e121212d4..158a55b50c 100644
+--- a/opengl/libs/GLES2/gl2.cpp
++++ b/opengl/libs/GLES2/gl2.cpp
+@@ -321,6 +321,13 @@ void glGetInteger64v(GLenum pname, GLint64 * data) {
+  *   shaders). When every break of such a block is in tail position the wrapper
+  *   is redundant and is removed (see shader_rewrite.cpp).
+  *
++ * - Adreno 3xx: in fragment shaders, mediump uniform block members whose
++ *   std140 offset is not a multiple of 16 read as 0 (e.g. a float right after
++ *   a vec2; members at vec4 slot starts read fine). Flutter/Impeller declares
++ *   its FragInfo members without a precision qualifier under
++ *   `precision mediump float`, so e.g. the SDF circle shader sees radius 0
++ *   and draws nothing. Uniform block members are promoted to highp.
++ *
+  * Each rewrite only happens when the current driver needs it.
+  */
+ 
+@@ -344,6 +351,7 @@ enum : int {
+     kQuirkUnknown = -1,
+     kQuirkExternalEssl3 = 1 << 0,
+     kQuirkFlattenDoWhile = 1 << 1,
++    kQuirkHighpUniformBlocks = 1 << 2,
+ };
+ 
+ static int shaderSourceQuirks() {
+@@ -362,8 +370,9 @@ static int shaderSourceQuirks() {
+                   "rewriting it to GL_OES_EGL_image_external");
+         }
+         if (strncmp(renderer, "Adreno (TM) 3", strlen("Adreno (TM) 3")) == 0) {
+-            q |= kQuirkFlattenDoWhile;
+-            ALOGI("glShaderSource: %s, flattening do-while(false) blocks", renderer);
++            q |= kQuirkFlattenDoWhile | kQuirkHighpUniformBlocks;
++            ALOGI("glShaderSource: %s, flattening do-while(false) blocks, "
++                  "promoting uniform block members to highp", renderer);
+         }
+         state.store(q, std::memory_order_relaxed);
+     }
+@@ -387,19 +396,21 @@ void glShaderSource(GLuint shader, GLsizei count, const GLchar *const *string,
+                                                    : strlen(string[i]));
+     };
+ 
+-    bool hasEssl3 = false, hasFalse = false;
++    bool hasEssl3 = false, hasFalse = false, hasUniform = false;
+     for (GLsizei i = 0; i < count; i++) {
+         const std::string_view p = piece(i);
+         hasEssl3 = hasEssl3 || p.find(kEssl3) != std::string_view::npos;
+         hasFalse = hasFalse || p.find("false") != std::string_view::npos;
++        hasUniform = hasUniform || p.find("uniform") != std::string_view::npos;
+     }
+-    if (!hasEssl3 && !hasFalse) {
++    if (!hasEssl3 && !hasFalse && !hasUniform) {
+         return __glShaderSource(shader, count, string, length);
+     }
+     const int quirks = shaderSourceQuirks();
+     const bool essl3 = hasEssl3 && (quirks & kQuirkExternalEssl3);
+     const bool flatten = hasFalse && (quirks & kQuirkFlattenDoWhile);
+-    if (!essl3 && !flatten) {
++    const bool highp = hasUniform && (quirks & kQuirkHighpUniformBlocks);
++    if (!essl3 && !flatten && !highp) {
+         return __glShaderSource(shader, count, string, length);
+     }
+ 
+@@ -418,6 +429,10 @@ void glShaderSource(GLuint shader, GLsizei count, const GLchar *const *string,
+     if (flatten) {
+         android::gles::flattenTrivialDoWhile(src);
+     }
++    if (highp) {
++        // Last: it inserts text, the rewrites above rely on unchanged offsets.
++        android::gles::promoteUniformBlockPrecision(src);
++    }
+     const GLchar* ptr = src.c_str();
+     const GLint len = static_cast<GLint>(src.size());
+     __glShaderSource(shader, 1, &ptr, &len);
+diff --git a/opengl/libs/GLES2/shader_rewrite.cpp b/opengl/libs/GLES2/shader_rewrite.cpp
+index 5d74c81fcc..6a6936b176 100644
+--- a/opengl/libs/GLES2/shader_rewrite.cpp
++++ b/opengl/libs/GLES2/shader_rewrite.cpp
+@@ -319,5 +319,74 @@ size_t flattenTrivialDoWhile(std::string& src) {
+     return hits.size();
+ }
+ 
++namespace {
++
++bool isPrecisionType(std::string_view v) {
++    static constexpr std::string_view kTypes[] = {
++            "float", "vec2",   "vec3",   "vec4",   "mat2",   "mat3",   "mat4",
++            "mat2x2", "mat2x3", "mat2x4", "mat3x2", "mat3x3", "mat3x4", "mat4x2",
++            "mat4x3", "mat4x4", "int",    "ivec2",  "ivec3",  "ivec4",  "uint",
++            "uvec2",  "uvec3",  "uvec4",
++    };
++    for (std::string_view t : kTypes) {
++        if (v == t) return true;
++    }
++    return false;
++}
++
++} // namespace
++
++size_t promoteUniformBlockPrecision(std::string& src) {
++    const std::vector<Token> t = tokenize(src);
++    struct Edit {
++        size_t begin;
++        size_t end; // == begin: insertion
++        std::string_view text;
++    };
++    std::vector<Edit> edits;
++
++    // Uniform block: `uniform <name> {` at global scope (optionally preceded by
++    // a layout qualifier, which does not matter here).
++    int depth = 0;
++    for (size_t i = 0; i < t.size(); i++) {
++        const std::string_view v = t[i].text;
++        if (v == "{") depth++;
++        if (v == "}") depth--;
++        if (depth != 0 || v != "uniform" || i + 2 >= t.size() || t[i + 2].text != "{") continue;
++
++        size_t j = i + 3;
++        while (j < t.size() && t[j].text != "}") {
++            // Member declaration: [layout(...)] [precision] type name[...];
++            if (t[j].text == "layout") {
++                j++;
++                if (j >= t.size() || t[j].text != "(") return 0;
++                while (j < t.size() && t[j].text != ")") j++;
++                if (j >= t.size()) return 0;
++                j++;
++            }
++            if (j >= t.size()) return 0;
++            const std::string_view m = t[j].text;
++            if (m == "lowp" || m == "mediump") {
++                edits.push_back({t[j].begin, t[j].end, "highp"});
++            } else if (isPrecisionType(m)) {
++                edits.push_back({t[j].begin, t[j].begin, "highp "});
++            } // highp, bool and struct types: leave alone
++            while (j < t.size() && t[j].text != ";") {
++                if (t[j].text == "{" || t[j].text == "}") return 0; // unexpected syntax
++                j++;
++            }
++            if (j >= t.size()) return 0;
++            j++;
++        }
++        if (j >= t.size()) return 0;
++        i = j; // the block's closing '}'; depth is unchanged (we never counted its '{')
++    }
++
++    for (auto e = edits.rbegin(); e != edits.rend(); ++e) {
++        src.replace(e->begin, e->end - e->begin, e->text);
++    }
++    return edits.size();
++}
++
+ } // namespace gles
+ } // namespace android
+diff --git a/opengl/libs/GLES2/shader_rewrite.h b/opengl/libs/GLES2/shader_rewrite.h
+index f05f5989a1..d5aa6f062a 100644
+--- a/opengl/libs/GLES2/shader_rewrite.h
++++ b/opengl/libs/GLES2/shader_rewrite.h
+@@ -33,5 +33,16 @@ namespace gles {
+  */
+ size_t flattenTrivialDoWhile(std::string& src);
+ 
++/*
++ * Makes every float/int-family member of every uniform block highp: lowp and
++ * mediump qualifiers are replaced, members without a qualifier get one. bool
++ * and struct-typed members are left alone. Uniform blocks only exist in GLSL
++ * ES 3.00+, where highp is always available in all stages.
++ *
++ * Returns the number of members changed. Sources that do not parse are left
++ * untouched.
++ */
++size_t promoteUniformBlockPrecision(std::string& src);
++
+ } // namespace gles
+ } // namespace android
+-- 
+2.55.0
+

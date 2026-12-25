@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 23:10:32 +0100
+Subject: [PATCH 01/10] Aperture: match the preview aspect ratio to the capture
+
+The preview had no resolution selector, so CameraX used its 4:3
+default. In video mode (16:9 FHD/HD) the viewfinder then showed a wider
+field of view than the recording, and 16:9 photos had a 4:3 viewfinder.
+
+Give the preview the video quality's aspect ratio in video mode (4:3
+for SD, 16:9 otherwise) and the photo aspect ratio in photo mode.
+
+Tested on hlte (camera2 legacy shim): in video mode the viewfinder is
+now 9:16 and the HAL preview runs at 1920x1080 instead of 1440x1080.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Id4fa2f5220fc4055349ee20563576e17fd252261
+---
+ .../org/lineageos/aperture/CameraActivity.kt  | 24 +++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+diff --git a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+index 5d3c6fa..8f417bb 100644
+--- a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
++++ b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+@@ -1468,6 +1468,17 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
+         }
+     }
+ 
++    /**
++     * Resolution selector for the preview stream.
++     * @param aspectRatio CameraX AspectRatio.RATIO_* of the output being captured.
++     * @return a selector preferring that aspect ratio, falling back automatically.
++     */
++    private fun previewResolutionSelector(aspectRatio: Int) = ResolutionSelector.Builder()
++        .setAspectRatioStrategy(
++            AspectRatioStrategy(aspectRatio, AspectRatioStrategy.FALLBACK_RULE_AUTO)
++        )
++        .build()
++
+     /**
+      * Rebind cameraProvider use cases
+      */
+@@ -1552,6 +1563,10 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
+                         )
+                         .build()
+ 
++                // Preview in the photo aspect ratio, so the viewfinder shows what is captured
++                viewModel.cameraController.previewResolutionSelector =
++                    previewResolutionSelector(cameraConfiguration.photoAspectRatio)
++
+                 CameraController.IMAGE_CAPTURE
+             }
+ 
+@@ -1581,6 +1596,15 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
+                 viewModel.cameraController.videoCaptureQualitySelector =
+                     QualitySelector.from(cameraConfiguration.videoQuality)
+ 
++                // Preview in the video's aspect ratio: CameraX defaults Preview to 4:3, which
++                // showed a wider field of view than a 16:9 recording
++                viewModel.cameraController.previewResolutionSelector = previewResolutionSelector(
++                    when (cameraConfiguration.videoQuality) {
++                        Quality.SD -> AspectRatio.RATIO_4_3
++                        else -> AspectRatio.RATIO_16_9
++                    }
++                )
++
+                 // Set the dynamic range
+                 viewModel.cameraController.videoCaptureDynamicRange =
+                     cameraConfiguration.videoDynamicRange.dynamicRange
+-- 
+2.55.0
+

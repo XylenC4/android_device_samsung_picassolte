@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:05:41 +0100
+Subject: [PATCH 51/77] SystemUI: Start face unlock when the cable turns the
+ screen on
+
+Plugging the charger in or out turns the screen on, but it wasn't in the
+list of reasons that start face unlock, so the user had to press a button
+first. It gets a wake reason of its own: as one that SystemUI doesn't
+know, all the others would start the camera, too, e.g. an app that turns
+the screen on.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: I9850d5802625518734fc5ba01b5cfe9a8f4c31e4
+---
+ packages/SystemUI/res/values/config.xml                       | 1 +
+ .../android/systemui/power/shared/model/WakeSleepReason.kt    | 4 ++++
+ 2 files changed, 5 insertions(+)
+
+diff --git a/packages/SystemUI/res/values/config.xml b/packages/SystemUI/res/values/config.xml
+index 140bb805a..1dee77b99 100644
+--- a/packages/SystemUI/res/values/config.xml
++++ b/packages/SystemUI/res/values/config.xml
+@@ -816,6 +816,7 @@
+          PowerManager#WakeReason. -->
+     <integer-array name="config_face_auth_wake_up_triggers">
+         <item>1</item> <!-- WAKE_REASON_POWER_BUTTON -->
++        <item>3</item> <!-- WAKE_REASON_PLUGGED_IN: the user is at the phone, cable in hand -->
+         <item>4</item> <!-- WAKE_REASON_GESTURE -->
+         <item>6</item> <!-- WAKE_REASON_WAKE_KEY -->
+         <item>7</item> <!-- WAKE_REASON_WAKE_MOTION -->
+diff --git a/packages/SystemUI/src/com/android/systemui/power/shared/model/WakeSleepReason.kt b/packages/SystemUI/src/com/android/systemui/power/shared/model/WakeSleepReason.kt
+index 87d9bbc75..79602214d 100644
+--- a/packages/SystemUI/src/com/android/systemui/power/shared/model/WakeSleepReason.kt
++++ b/packages/SystemUI/src/com/android/systemui/power/shared/model/WakeSleepReason.kt
+@@ -56,6 +56,9 @@ enum class WakeSleepReason(
+     /** Waking up due to a user interacting with a biometric. */
+     BIOMETRIC(isTouch = false, PowerManager.WAKE_REASON_BIOMETRIC),
+ 
++    /** Waking up because the charger or a cable was connected or disconnected. */
++    PLUGGED_IN(isTouch = false, PowerManager.WAKE_REASON_PLUGGED_IN),
++
+     /** Something else happened to wake up or sleep the device. */
+     OTHER(isTouch = false, PowerManager.WAKE_REASON_UNKNOWN),
+ 
+@@ -77,6 +80,7 @@ enum class WakeSleepReason(
+                 PowerManager.WAKE_REASON_UNFOLD_DEVICE -> UNFOLD
+                 PowerManager.WAKE_REASON_LIFT -> LIFT
+                 PowerManager.WAKE_REASON_BIOMETRIC -> BIOMETRIC
++                PowerManager.WAKE_REASON_PLUGGED_IN -> PLUGGED_IN
+                 else -> OTHER
+             }
+         }
+-- 
+2.55.0
+

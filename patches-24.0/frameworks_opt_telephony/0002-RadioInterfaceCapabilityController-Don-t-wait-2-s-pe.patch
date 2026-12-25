@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 22:55:52 +0100
+Subject: [PATCH 2/2] RadioInterfaceCapabilityController: Don't wait 2 s per
+ call without IRadioConfig
+
+On devices without a radio config HAL, getHalDeviceCapabilities() fails
+at once with RADIO_NOT_AVAILABLE and no result. setupCapabilities()
+then returned before notifying the waiter and cached nothing, so every
+getCapabilities() caller slept the full 2 s timeout, every time.
+Settings > Network & Internet calls isRadioInterfaceCapabilitySupported()
+through CellularSecurityPreferenceController several times while
+building the page, which took ~7 s to open on a Galaxy Note 3.
+
+Always notify waiters, and when the failure means there is no
+IRadioConfig proxy at all, cache an empty capability set. The page now
+opens in under a second.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I13d1e889fc4a633d2a7d9a47d4407b203e26f78c
+(cherry picked from commit 23983947d9069e44121f31b80a9ef613d5cb31bc)
+---
+ .../RadioInterfaceCapabilityController.java   | 37 +++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+
+diff --git a/src/java/com/android/internal/telephony/RadioInterfaceCapabilityController.java b/src/java/com/android/internal/telephony/RadioInterfaceCapabilityController.java
+index e8ef142f85..3f48d9e664 100644
+--- a/src/java/com/android/internal/telephony/RadioInterfaceCapabilityController.java
++++ b/src/java/com/android/internal/telephony/RadioInterfaceCapabilityController.java
+@@ -120,6 +120,18 @@ public class RadioInterfaceCapabilityController extends Handler {
+         return mRadioInterfaceCapabilities;
+     }
+ 
++    /**
++     * Stores the capabilities reported by the radio config HAL and wakes up callers waiting in
++     * {@link #getCapabilities()}.
++     *
++     * Without an IRadioConfig HAL (legacy RILs), the request fails with RADIO_NOT_AVAILABLE and no
++     * result, and it would fail the same way on every retry. That case is cached as "no
++     * capabilities", and waiters are always notified: otherwise every caller (e.g. Settings >
++     * Network & Internet, through isRadioInterfaceCapabilitySupported()) slept the full 2 s
++     * timeout, every time.
++     *
++     * @param ar result of the getHalDeviceCapabilities request
++     */
+     private void setupCapabilities(final @NonNull AsyncResult ar) {
+         if (mRadioInterfaceCapabilities == null) {
+             synchronized (mLockRadioInterfaceCapabilities) {
+@@ -129,6 +141,14 @@ public class RadioInterfaceCapabilityController extends Handler {
+                     }
+                     if (ar.result == null) {
+                         loge("setupRadioInterfaceCapabilities: ar.result is null");
++                        if (isRadioConfigHalMissing(ar.exception)) {
++                            log("setupRadioInterfaceCapabilities: no radio config HAL, "
++                                    + "caching an empty capability set");
++                            mRadioInterfaceCapabilities =
++                                    Collections.unmodifiableSet(new ArraySet<>());
++                            unregister();
++                        }
++                        mLockRadioInterfaceCapabilities.notify();
+                         return;
+                     }
+                     log("setupRadioInterfaceCapabilities: "
+@@ -144,6 +164,23 @@ public class RadioInterfaceCapabilityController extends Handler {
+         }
+     }
+ 
++    /**
++     * Tells whether a failed capability request means the device has no radio config HAL at all
++     * (as opposed to a HAL that is present but temporarily unavailable).
++     *
++     * @param exception the exception of the failed request
++     * @return true if the request failed with RADIO_NOT_AVAILABLE and no IRadioConfig proxy can
++     *         be obtained
++     */
++    private boolean isRadioConfigHalMissing(final Throwable exception) {
++        if (!(exception instanceof CommandException)) return false;
++        if (((CommandException) exception).getCommandError()
++                != CommandException.Error.RADIO_NOT_AVAILABLE) {
++            return false;
++        }
++        return mRadioConfig == null || mRadioConfig.getRadioConfigProxy(null).isEmpty();
++    }
++
+     private void register() {
+         // There is no radio HAL, capabilities are irrelevant in this case.
+         if (mCommandsInterface == null) {
+-- 
+2.55.0
+

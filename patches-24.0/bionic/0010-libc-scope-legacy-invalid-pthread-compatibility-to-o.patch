@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: html6405 <peter.schelchshorn@mhs-solutions.at>
+Date: Fri, 30 Oct 2026 08:59:35 +0100
+Subject: [PATCH 10/15] libc: scope legacy invalid pthread compatibility to
+ opted-in 32-bit boards
+
+Preserve the historical nonfatal lookup behavior only with the bionic_legacy allow_invalid_pthread flag. Keep the normal fatal check for other boards and LP64, and log the actual invalid handle.
+
+The GT-N8000 BootAnimation, Settings and system_server aborts share this failure. An identical isolated test aborts on the flashed runtime and returns ESRCH with the newly built runtime; the strict configuration passes an ARM compiler check.
+
+Change-Id: Ifbd065fc936c89265dd21fa9d521e7e71869bcc7
+---
+ libc/Android.bp                  | 19 ++++++++++++++++++-
+ libc/bionic/pthread_internal.cpp |  8 ++++++--
+ 2 files changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/libc/Android.bp b/libc/Android.bp
+index 73cda9a61..7df3cde57 100644
+--- a/libc/Android.bp
++++ b/libc/Android.bp
+@@ -885,9 +885,26 @@ cc_library_static {
+ // libc_bionic.a - home-grown C library code
+ // ========================================================
+ 
++soong_config_module_type {
++    name: "libc_legacy_pthread_cc_defaults",
++    module_type: "cc_defaults",
++    config_namespace: "bionic_legacy",
++    bool_variables: ["allow_invalid_pthread"],
++    properties: ["cppflags"],
++}
++
++libc_legacy_pthread_cc_defaults {
++    name: "libc_legacy_pthread_defaults",
++    soong_config_variables: {
++        allow_invalid_pthread: {
++            cppflags: ["-DALLOW_LEGACY_INVALID_PTHREAD"],
++        },
++    },
++}
++
+ cc_library_static {
+     name: "libc_bionic",
+-    defaults: ["libc_defaults"],
++    defaults: ["libc_defaults", "libc_legacy_pthread_defaults"],
+     srcs: [
+         "bionic/NetdClientDispatch.cpp",
+         "bionic/__bionic_get_shell_path.cpp",
+diff --git a/libc/bionic/pthread_internal.cpp b/libc/bionic/pthread_internal.cpp
+index d308a88f9..c783f1f0d 100644
+--- a/libc/bionic/pthread_internal.cpp
++++ b/libc/bionic/pthread_internal.cpp
+@@ -118,8 +118,12 @@ pthread_internal_t* __pthread_internal_find(pthread_t thread_id, const char* cal
+       // TODO: try getting rid of this when Treble lets us keep vendor blobs on an old API level.
+       async_safe_format_log(ANDROID_LOG_WARN, "libc", "invalid pthread_t (0) passed to %s", caller);
+     } else {
+-        async_safe_format_log(ANDROID_LOG_WARN, "libc", "invalid pthread_t (0) passed to %s", caller);
+-//      async_safe_fatal("invalid pthread_t %p passed to %s", thread, caller);
++#if defined(ALLOW_LEGACY_INVALID_PTHREAD) && !defined(__LP64__)
++      async_safe_format_log(ANDROID_LOG_WARN, "libc",
++                            "invalid pthread_t %p passed to %s; allowing legacy behavior", thread, caller);
++#else
++      async_safe_fatal("invalid pthread_t %p passed to %s", thread, caller);
++#endif
+     }
+   }
+   return nullptr;
+-- 
+2.55.0
+

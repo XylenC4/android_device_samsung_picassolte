@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 21:00:29 +0100
+Subject: [PATCH 31/77] biometrics: Recreate the face HIDL session when its
+ user is stale
+
+The HIDL face adapter's AidlSession (and its AidlResponseHandler) keep the
+user they were created for. A session created before the first
+setActiveUser (USER_NULL) could outlive the user change, and the HAL's
+challenge result then reported USER_NULL, which made BiometricDeferredQueue
+revoke the challenge for USER_NULL.
+
+Only reuse the session while its user is the current one.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I4381f2a162c76556aba8046cd6b7447eb8898191
+---
+ .../biometrics/sensors/face/hidl/HidlToAidlSensorAdapter.java | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/services/core/java/com/android/server/biometrics/sensors/face/hidl/HidlToAidlSensorAdapter.java b/services/core/java/com/android/server/biometrics/sensors/face/hidl/HidlToAidlSensorAdapter.java
+index 20e42f84e..f47788c8b 100644
+--- a/services/core/java/com/android/server/biometrics/sensors/face/hidl/HidlToAidlSensorAdapter.java
++++ b/services/core/java/com/android/server/biometrics/sensors/face/hidl/HidlToAidlSensorAdapter.java
+@@ -172,7 +172,9 @@ public class HidlToAidlSensorAdapter extends Sensor implements IHwBinder.DeathRe
+     }
+ 
+     @NonNull AidlSession getSession() {
+-        if (mDaemon != null && mSession != null) {
++        // A session keeps the user it was created for and reports it in HAL callbacks (e.g. the
++        // challenge result), so don't reuse one made for an older user (USER_NULL at boot).
++        if (mDaemon != null && mSession != null && mSession.getUserId() == mCurrentUserId) {
+             return mSession;
+         } else {
+             return mSession = new AidlSession(getContext(), this::getIBiometricsFace,
+-- 
+2.55.0
+

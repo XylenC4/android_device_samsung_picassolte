@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 23:33:35 +0100
+Subject: [PATCH 45/77] FileIntegrity: Skip fs-verity where the device doesn't
+ support it
+
+FileIntegrity.setUpFsVerity is documented as enabling fs-verity "if
+supported by the filesystem", but it always called the ioctl. On
+devices that launched before R (VerityUtils.isFsVeritySupported() is
+false), e.g. a 3.4 kernel without fs-verity, every packages.xml and
+runtime-permissions.xml save (ResilientAtomicFile, AccessPersistence)
+threw "Failed to enable fs-verity ... Inappropriate ioctl for device"
+and logged a stack trace: ~116 of them in a few hours on hlte.
+
+Return early when fs-verity isn't supported, before opening the file.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I5e8d97a2b3e7b1695d542a43160048a81d658458
+---
+ .../java/com/android/server/security/FileIntegrity.java   | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/services/core/java/com/android/server/security/FileIntegrity.java b/services/core/java/com/android/server/security/FileIntegrity.java
+index b8f187e0e..fcd653aa7 100644
+--- a/services/core/java/com/android/server/security/FileIntegrity.java
++++ b/services/core/java/com/android/server/security/FileIntegrity.java
+@@ -46,6 +46,11 @@ public final class FileIntegrity {
+      */
+     @SystemApi(client = SystemApi.Client.SYSTEM_SERVER)
+     public static void setUpFsVerity(@NonNull File file) throws IOException {
++        if (!VerityUtils.isFsVeritySupported()) {
++            // Not supported (device launched before R, e.g. on a kernel without fs-verity): don't
++            // open the file just to have the ioctl fail and every caller log a stack trace.
++            return;
++        }
+         try (ParcelFileDescriptor pfd = ParcelFileDescriptor.open(file, MODE_READ_ONLY)) {
+             setUpFsVerity(pfd);
+         }
+@@ -63,6 +68,9 @@ public final class FileIntegrity {
+     @SystemApi(client = SystemApi.Client.SYSTEM_SERVER)
+     public static void setUpFsVerity(@NonNull ParcelFileDescriptor parcelFileDescriptor)
+             throws IOException {
++        if (!VerityUtils.isFsVeritySupported()) {
++            return;
++        }
+         VerityUtils.setUpFsverity(parcelFileDescriptor.getFd());
+     }
+ }
+-- 
+2.55.0
+

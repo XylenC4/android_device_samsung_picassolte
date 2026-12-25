@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shilin Victor <chrono.monochrome@gmail.com>
+Date: Tue, 17 Dec 2019 17:39:08 +0300
+Subject: [PATCH 08/15] HACK: allow text relocations
+
+Change-Id: I7336b5137348caf564eb758c7ecc58e648e8e4c5
+(cherry picked from commit 745ce50ebede151ba8a26de42f21b124b3ed8cca)
+---
+ linker/linker.cpp | 22 ----------------------
+ 1 file changed, 22 deletions(-)
+
+diff --git a/linker/linker.cpp b/linker/linker.cpp
+index a5d899311..7d4f658f7 100644
+--- a/linker/linker.cpp
++++ b/linker/linker.cpp
+@@ -3405,28 +3405,6 @@ bool soinfo::link_image(const SymbolLookupList& lookup_list, soinfo* local_group
+ 
+ #if !defined(__LP64__)
+   if (has_text_relocations) {
+-    int app_target_api_level = get_application_target_sdk_version();
+-#ifdef SDK_VERSION_OVERRIDES
+-    for (const auto& entry : android::base::Split(SDK_VERSION_OVERRIDES, " ")) {
+-      const auto splitted = android::base::Split(entry, "=");
+-      if (splitted.size() == 2 && splitted[0] == get_realpath()) {
+-        app_target_api_level = static_cast<uint32_t>(std::stoul(splitted[1]));
+-        LD_DEBUG(any, "\"%s\" has text relocations. Overriding SDK version %d to %d",
+-                 get_realpath(), get_application_target_sdk_version(), app_target_api_level);
+-        break;
+-      }
+-    }
+-#endif
+-    if (app_target_api_level >= 23) {
+-      DL_ERR_AND_LOG("\"%s\" has text relocations (target SDK %d)",
+-                     get_realpath(), app_target_api_level);
+-      return false;
+-    }
+-    DL_WARN("\"%s\" has text relocations; allowing legacy target SDK %d",
+-            get_realpath(), app_target_api_level);
+-    add_dlwarning(get_realpath(), "text relocations");
+-    // Make segments writable to allow text relocations to work properly. We will later call
+-    // phdr_table_protect_segments() after all of them are applied.
+     if (phdr_table_unprotect_segments(phdr, phnum, load_bias, should_pad_segments_,
+                                       should_use_16kib_app_compat_) < 0) {
+       DL_ERR("can't unprotect loadable segments for \"%s\": %m", get_realpath());
+-- 
+2.55.0
+

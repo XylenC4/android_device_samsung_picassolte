@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 03:25:02 +0100
+Subject: [PATCH 67/77] SystemUI: Don't pin heads-ups on the keyguard for face
+ bypass
+
+With face unlock bypass enabled, HeadsUpManagerImpl pinned heads-ups while
+on the keyguard. That layout relies on the legacy QSImpl showing QQS
+collapsed above the pinned notification. Compose QS doesn't support it:
+the heads-up wasn't drawn, QQS and the brightness slider covered the lock
+screen and its status bar was hidden until the heads-up timed out. This
+happened after every boot with USB debugging on, and whenever a heads-up
+arrived on the lock screen.
+
+Pin on the keyguard only as without bypass (never), so new notifications
+appear in the lock screen notification list.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ide1d5307ad1904c2641f2788ec87cffd197a81f3
+(cherry picked from commit d30e1546201dccc2ff90f13636b86eb3d3176063)
+---
+ .../notification/headsup/HeadsUpManagerImpl.java          | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/notification/headsup/HeadsUpManagerImpl.java b/packages/SystemUI/src/com/android/systemui/statusbar/notification/headsup/HeadsUpManagerImpl.java
+index c9de3c3e8..ea0ba2add 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/notification/headsup/HeadsUpManagerImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/notification/headsup/HeadsUpManagerImpl.java
+@@ -532,9 +532,11 @@ public class HeadsUpManagerImpl
+             // shade), then the HUN should always be pinned.
+             pin |= mIsQsFullscreen;
+         }
+-        if (mBypassController.getBypassEnabled()) {
+-            pin |= mStatusBarState == StatusBarState.KEYGUARD;
+-        }
++        // Don't pin heads-ups on the keyguard for face unlock bypass: that layout needs the
++        // legacy QS (QSImpl's "show collapsed on keyguard"). With Compose QS the heads-up wasn't
++        // drawn; QQS and the brightness slider covered the lock screen instead (e.g. for the
++        // "USB debugging" heads-up after every boot). New notifications now just appear in the
++        // lock screen list, as without bypass.
+         if (pin) {
+             return true;
+         }
+-- 
+2.55.0
+

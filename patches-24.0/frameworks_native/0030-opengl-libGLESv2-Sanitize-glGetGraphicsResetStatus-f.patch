@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 19:25:05 +0100
+Subject: [PATCH 30/35] opengl: libGLESv2: Sanitize glGetGraphicsResetStatus
+ for Adreno 3xx
+
+The Adreno 3xx driver advertises GL_EXT_robustness but rejects robust
+contexts (EGL_EXT_create_context_robustness attributes fail with
+EGL_BAD_ATTRIBUTE). On the plain context apps fall back to,
+glGetGraphicsResetStatusEXT() returns garbage (0x8cdfc3f, 0x20a13e67...).
+
+Firefox treats any non-zero status as a GPU reset ("Unexpected
+glGetGraphicsResetStatus") and loses every WebGL context about a second
+after creating it, so WebGL never works and Cloudflare's checks, which
+draw with WebGL, restart forever.
+
+Wrap the core, EXT and KHR entry points and pass through only the four
+values the spec defines; report anything else as GL_NO_ERROR (logged
+once).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Idf80453f9818e4b59de3b80626dc3a1325d118f2
+---
+ opengl/libs/GLES2/gl2.cpp       | 66 +++++++++++++++++++++++++++++++++
+ opengl/libs/GLES2/gl2_api.in    |  2 +-
+ opengl/libs/GLES2/gl2ext_api.in |  4 +-
+ 3 files changed, 69 insertions(+), 3 deletions(-)
+
+diff --git a/opengl/libs/GLES2/gl2.cpp b/opengl/libs/GLES2/gl2.cpp
+index 6918423b8f..51112f0317 100644
+--- a/opengl/libs/GLES2/gl2.cpp
++++ b/opengl/libs/GLES2/gl2.cpp
+@@ -306,6 +306,72 @@ void glGetInteger64v(GLenum pname, GLint64 * data) {
+     return cnx->platform.glGetInteger64v(pname, data);
+ }
+ 
++/*
++ * glGetGraphicsResetStatus() (core, EXT and KHR) is wrapped because the Adreno 3xx
++ * driver advertises GL_EXT_robustness but refuses robust contexts
++ * (EGL_EXT_create_context_robustness attributes fail with EGL_BAD_ATTRIBUTE). On the
++ * plain context apps fall back to, its glGetGraphicsResetStatusEXT() returns garbage
++ * (e.g. 0x8cdfc3f). Firefox treats any non-zero value as a GPU reset and kills its
++ * WebGL contexts about a second after creating them, which breaks WebGL on every
++ * site (and Cloudflare's checks, which need WebGL, loop forever).
++ * Only the four values the spec allows are passed through; anything else is
++ * reported as GL_NO_ERROR (no reset).
++ */
++
++extern "C" {
++    GLenum __glGetGraphicsResetStatus(void);
++    GLenum __glGetGraphicsResetStatusEXT(void);
++    GLenum __glGetGraphicsResetStatusKHR(void);
++}
++
++/**
++ * @brief Keeps a reset status only if it is one of the values the GL spec defines.
++ * @param status value returned by the driver.
++ * @return status if it is GL_NO_ERROR, GUILTY, INNOCENT or UNKNOWN_CONTEXT_RESET;
++ *         GL_NO_ERROR otherwise.
++ */
++static GLenum sanitizeResetStatus(GLenum status) {
++    switch (status) {
++        case GL_NO_ERROR:
++        case 0x8253: /* GL_GUILTY_CONTEXT_RESET */
++        case 0x8254: /* GL_INNOCENT_CONTEXT_RESET */
++        case 0x8255: /* GL_UNKNOWN_CONTEXT_RESET */
++            return status;
++        default: {
++            static std::atomic<bool> logged{false};
++            if (!logged.exchange(true)) {
++                ALOGW("glGetGraphicsResetStatus: driver returned invalid value 0x%x, "
++                      "reporting GL_NO_ERROR", status);
++            }
++            return GL_NO_ERROR;
++        }
++    }
++}
++
++/**
++ * @brief Core glGetGraphicsResetStatus() with the driver's answer sanitized.
++ * @return a valid reset status (see sanitizeResetStatus()).
++ */
++GLenum glGetGraphicsResetStatus(void) {
++    return sanitizeResetStatus(__glGetGraphicsResetStatus());
++}
++
++/**
++ * @brief glGetGraphicsResetStatusEXT() with the driver's answer sanitized.
++ * @return a valid reset status (see sanitizeResetStatus()).
++ */
++GLenum glGetGraphicsResetStatusEXT(void) {
++    return sanitizeResetStatus(__glGetGraphicsResetStatusEXT());
++}
++
++/**
++ * @brief glGetGraphicsResetStatusKHR() with the driver's answer sanitized.
++ * @return a valid reset status (see sanitizeResetStatus()).
++ */
++GLenum glGetGraphicsResetStatusKHR(void) {
++    return sanitizeResetStatus(__glGetGraphicsResetStatusKHR());
++}
++
+ /*
+  * glShaderSource() is wrapped to work around shader compiler bugs of old drivers:
+  *
+diff --git a/opengl/libs/GLES2/gl2_api.in b/opengl/libs/GLES2/gl2_api.in
+index 0911b1110f..575924eb06 100644
+--- a/opengl/libs/GLES2/gl2_api.in
++++ b/opengl/libs/GLES2/gl2_api.in
+@@ -1018,7 +1018,7 @@ void API_ENTRY(glFramebufferTexture)(GLenum target, GLenum attachment, GLuint te
+ void API_ENTRY(glPrimitiveBoundingBox)(GLfloat minX, GLfloat minY, GLfloat minZ, GLfloat minW, GLfloat maxX, GLfloat maxY, GLfloat maxZ, GLfloat maxW) {
+     CALL_GL_API(glPrimitiveBoundingBox, minX, minY, minZ, minW, maxX, maxY, maxZ, maxW);
+ }
+-GLenum API_ENTRY(glGetGraphicsResetStatus)(void) {
++GLenum API_ENTRY(__glGetGraphicsResetStatus)(void) {
+     CALL_GL_API_RETURN(glGetGraphicsResetStatus);
+ }
+ void API_ENTRY(glReadnPixels)(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, GLsizei bufSize, void *data) {
+diff --git a/opengl/libs/GLES2/gl2ext_api.in b/opengl/libs/GLES2/gl2ext_api.in
+index dc99e09ef3..fd5771b4a6 100644
+--- a/opengl/libs/GLES2/gl2ext_api.in
++++ b/opengl/libs/GLES2/gl2ext_api.in
+@@ -37,7 +37,7 @@ void API_ENTRY(glGetPointervKHR)(GLenum pname, void **params) {
+ void API_ENTRY(glMaxShaderCompilerThreadsKHR)(GLuint count) {
+     CALL_GL_API(glMaxShaderCompilerThreadsKHR, count);
+ }
+-GLenum API_ENTRY(glGetGraphicsResetStatusKHR)(void) {
++GLenum API_ENTRY(__glGetGraphicsResetStatusKHR)(void) {
+     CALL_GL_API_RETURN(glGetGraphicsResetStatusKHR);
+ }
+ void API_ENTRY(glReadnPixelsKHR)(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, GLsizei bufSize, void *data) {
+@@ -547,7 +547,7 @@ void API_ENTRY(glPrimitiveBoundingBoxEXT)(GLfloat minX, GLfloat minY, GLfloat mi
+ void API_ENTRY(glRasterSamplesEXT)(GLuint samples, GLboolean fixedsamplelocations) {
+     CALL_GL_API(glRasterSamplesEXT, samples, fixedsamplelocations);
+ }
+-GLenum API_ENTRY(glGetGraphicsResetStatusEXT)(void) {
++GLenum API_ENTRY(__glGetGraphicsResetStatusEXT)(void) {
+     CALL_GL_API_RETURN(glGetGraphicsResetStatusEXT);
+ }
+ void API_ENTRY(glReadnPixelsEXT)(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, GLsizei bufSize, void *data) {
+-- 
+2.55.0
+

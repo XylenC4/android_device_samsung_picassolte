@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 18:51:55 +0100
+Subject: [PATCH 28/77] services: Start the LibreMobileOS software face unlock
+ service
+
+Starts FaceUnlockService (camera + TensorFlow Lite face recognition from
+packages/apps/FaceUnlock) before FaceService on devices that declare
+android.hardware.biometrics.face, so the HIDL fallback finds its
+"faceunlockhal" service.
+
+Based on LMODroid frameworks/base 1cb16ae7ae ("SystemServer: Start LMO
+face unlock service earlier") and frameworks/lmodroid FaceUnlockService;
+LineageOS has no frameworks/lmodroid, so the service lives in services.core.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I2c19341b50df7baf7add196fd6af3a47a9eb8173
+---
+ .../libremobileos/FaceUnlockService.java      | 70 +++++++++++++++++++
+ .../java/com/android/server/SystemServer.java |  6 ++
+ 2 files changed, 76 insertions(+)
+ create mode 100644 services/core/java/com/android/server/libremobileos/FaceUnlockService.java
+
+diff --git a/services/core/java/com/android/server/libremobileos/FaceUnlockService.java b/services/core/java/com/android/server/libremobileos/FaceUnlockService.java
+new file mode 100644
+index 000000000..6e8d3b0ae
+--- /dev/null
++++ b/services/core/java/com/android/server/libremobileos/FaceUnlockService.java
+@@ -0,0 +1,70 @@
++/*
++ * Copyright (C) 2023-2024 The LibreMobileOS Foundation
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.server.libremobileos;
++
++import static android.os.Process.THREAD_PRIORITY_DEFAULT;
++
++import android.content.Context;
++import android.content.pm.PackageManager;
++import android.util.Slog;
++
++import com.android.server.ServiceThread;
++import com.android.server.SystemService;
++
++import com.libremobileos.faceunlock.server.FaceUnlockServer;
++
++/**
++ * System service hosting the software (camera + TensorFlow Lite) face unlock server.
++ *
++ * It publishes the "faceunlock" and "faceunlockhal" binder services that the LMOFaceUnlock app
++ * and the face HIDL fallback in HidlToAidlSensorAdapter use. It only starts on devices that
++ * declare android.hardware.biometrics.face.
++ */
++public class FaceUnlockService extends SystemService {
++    private static final String TAG = "FaceUnlockService";
++
++    private ServiceThread mServiceThread = null;
++    private FaceUnlockServer mServer = null;
++
++    /**
++     * Creates the service.
++     *
++     * @param context the system server context
++     */
++    public FaceUnlockService(Context context) {
++        super(context);
++    }
++
++    /**
++     * Starts the face unlock server on its own thread when the face feature is declared.
++     *
++     * @return nothing; the binder services are published by the server's callback
++     */
++    @Override
++    public void onStart() {
++        final PackageManager pm = getContext().getPackageManager();
++        final boolean supportsFace = pm.hasSystemFeature(PackageManager.FEATURE_FACE);
++        if (supportsFace) {
++            mServiceThread = new ServiceThread(TAG, THREAD_PRIORITY_DEFAULT, false);
++            mServiceThread.start();
++            mServer = new FaceUnlockServer(getContext(), mServiceThread.getLooper(),
++                    this::publishBinderService);
++        } else {
++            Slog.i(TAG, "Not using any face sensor.");
++        }
++    }
++}
+diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
+index 4bb406fc5..75d28e371 100644
+--- a/services/java/com/android/server/SystemServer.java
++++ b/services/java/com/android/server/SystemServer.java
+@@ -147,6 +147,7 @@ import com.android.server.backup.BackupManagerService;
+ import com.android.server.biometrics.AuthService;
+ import com.android.server.biometrics.BiometricService;
+ import com.android.server.biometrics.sensors.face.FaceService;
++import com.android.server.libremobileos.FaceUnlockService;
+ import com.android.server.biometrics.sensors.fingerprint.FingerprintService;
+ import com.android.server.biometrics.sensors.iris.IrisService;
+ import com.android.server.bitmapoffload.BitmapOffloadService;
+@@ -2791,6 +2792,11 @@ public final class SystemServer implements Dumpable {
+                     = mPackageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT);
+ 
+             if (hasFeatureFace) {
++                // Software face unlock: must be up before FaceService registers its sensors.
++                t.traceBegin("StartLMOFaceUnlockService");
++                mSystemServiceManager.startService(FaceUnlockService.class);
++                t.traceEnd();
++
+                 t.traceBegin("StartFaceSensor");
+                 final FaceService faceService =
+                         mSystemServiceManager.startService(FaceService.class);
+-- 
+2.55.0
+

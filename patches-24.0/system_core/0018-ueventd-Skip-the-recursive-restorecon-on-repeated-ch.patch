@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 04:27:26 +0100
+Subject: [PATCH 18/24] ueventd: Skip the recursive restorecon on repeated
+ change uevents
+
+Every add/change/bind/online uevent ran a recursive restorecon of the
+device's sysfs directory. A battery sends a change uevent every few
+seconds while charging; on msm8974 relabelling its 82 attributes costs
+ueventd about 42 ms of regex matching each time, for labels that never
+change.
+
+Remember the directories relabelled since coldboot with their entry
+count, and skip the restorecon for a change uevent when the directory
+was already relabelled and has the same number of entries (a driver
+that adds attributes before its change uevent changes the count). Other
+actions always relabel; remove forgets the directory. The ueventd.rc
+sysfs permissions are still applied on every uevent.
+
+Measured with 40 battery change uevents: 42.7 ms -> 1.0 ms of ueventd
+CPU per uevent; an add uevent still re-creates /dev/uinput with the same
+owner, mode and label.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I297b1cab8c2d6cd33cc511a99d4d8b52bd9dc88d
+---
+ init/devices.cpp | 49 ++++++++++++++++++++++++++++++++++++++++++++----
+ init/devices.h   | 11 ++++++++++-
+ 2 files changed, 55 insertions(+), 5 deletions(-)
+
+diff --git a/init/devices.cpp b/init/devices.cpp
+index e27de64aa..8e45683dd 100644
+--- a/init/devices.cpp
++++ b/init/devices.cpp
+@@ -16,6 +16,7 @@
+ 
+ #include "devices.h"
+ 
++#include <dirent.h>
+ #include <errno.h>
+ #include <fnmatch.h>
+ #include <glob.h>
+@@ -412,8 +413,45 @@ void DeviceHandler::TrackDeviceUevent(const Uevent& uevent) {
+     tracked_uevents_.emplace_back(uevent, device);
+ }
+ 
+-void DeviceHandler::FixupSysPermissions(const std::string& upath,
+-                                        const std::string& subsystem) const {
++/**
++ * Brief: counts the entries of a directory (including "." and "..").
++ * @param path the directory
++ * @return the number of entries, or -1 if it can't be opened
++ */
++static ssize_t CountDirEntries(const std::string& path) {
++    std::unique_ptr<DIR, decltype(&closedir)> dir(opendir(path.c_str()), closedir);
++    if (!dir) return -1;
++    ssize_t entries = 0;
++    while (readdir(dir.get()) != nullptr) entries++;
++    return entries;
++}
++
++/**
++ * Brief: decides whether a uevent's sysfs directory needs the recursive restorecon. Every
++ * "change" uevent used to relabel the whole directory: about 42 ms of regex matching per battery
++ * update on msm8974, several times a minute while charging, for files whose labels never change.
++ * A "change" now skips it when this directory was already relabelled and still has the same
++ * number of entries (a driver that adds attributes before its "change" changes the count). Other
++ * actions always relabel. Labels stay on sysfs nodes until they are removed, and a re-created
++ * node comes with its own "add" uevent.
++ * @param path the device directory under /sys
++ * @param action the uevent action
++ * @return true if restorecon should run
++ */
++bool DeviceHandler::NeedsRelabel(const std::string& path, const std::string& action) const {
++    const ssize_t entries = CountDirEntries(path);
++    std::lock_guard<std::mutex> lock(relabel_lock_);
++    auto it = relabeled_dirs_.find(path);
++    if (action == "change" && entries >= 0 && it != relabeled_dirs_.end() &&
++        it->second == entries) {
++        return false;
++    }
++    relabeled_dirs_[path] = entries;
++    return true;
++}
++
++void DeviceHandler::FixupSysPermissions(const std::string& upath, const std::string& subsystem,
++                                        const std::string& action) const {
+     // upaths omit the "/sys" that paths in this list
+     // contain, so we prepend it...
+     std::string path = "/sys" + upath;
+@@ -422,7 +460,7 @@ void DeviceHandler::FixupSysPermissions(const std::string& upath,
+         if (s.MatchWithSubsystem(path, subsystem)) s.SetPermissions(path);
+     }
+ 
+-    if (!skip_restorecon_ && access(path.c_str(), F_OK) == 0) {
++    if (!skip_restorecon_ && access(path.c_str(), F_OK) == 0 && NeedsRelabel(path, action)) {
+         LOG(VERBOSE) << "restorecon_recursive: " << path;
+         if (selinux_android_restorecon(path.c_str(), SELINUX_ANDROID_RESTORECON_RECURSE) != 0) {
+             PLOG(ERROR) << "selinux_android_restorecon(" << path << ") failed";
+@@ -776,7 +814,10 @@ void DeviceHandler::HandleBindInternal(std::string driver_name, std::string acti
+ void DeviceHandler::HandleUevent(const Uevent& uevent) {
+     if (uevent.action == "add" || uevent.action == "change" || uevent.action == "bind" ||
+         uevent.action == "online") {
+-        FixupSysPermissions(uevent.path, uevent.subsystem);
++        FixupSysPermissions(uevent.path, uevent.subsystem, uevent.action);
++    } else if (uevent.action == "remove") {
++        std::lock_guard<std::mutex> lock(relabel_lock_);
++        relabeled_dirs_.erase("/sys" + uevent.path);
+     }
+ 
+     if (uevent.action == "bind") {
+diff --git a/init/devices.h b/init/devices.h
+index dd4887e0d..aa7a0e1ef 100644
+--- a/init/devices.h
++++ b/init/devices.h
+@@ -177,7 +177,10 @@ class DeviceHandler : public UeventHandler {
+     std::vector<std::string> GetBlockDeviceSymlinks(const Uevent& uevent) const;
+     void HandleDevice(const std::string& action, const std::string& devpath, bool block, int major,
+                       int minor, const std::vector<std::string>& links) const;
+-    void FixupSysPermissions(const std::string& upath, const std::string& subsystem) const;
++    void FixupSysPermissions(const std::string& upath, const std::string& subsystem,
++                             const std::string& action) const;
++    bool NeedsRelabel(const std::string& path, const std::string& action) const
++            EXCLUDES(relabel_lock_);
+     void HandleAshmemUevent(const Uevent& uevent);
+ 
+     void TrackDeviceUevent(const Uevent& uevent) EXCLUDES(device_update_lock_);
+@@ -199,6 +202,12 @@ class DeviceHandler : public UeventHandler {
+     std::mutex device_update_lock_;
+     std::vector<TrackedUevent> tracked_uevents_ GUARDED_BY(device_update_lock_);
+     std::map<std::string, std::string> bound_drivers_ GUARDED_BY(device_update_lock_);
++
++    // sysfs device directories already relabelled after coldboot, with their entry count then,
++    // so repeated "change" uevents (a battery reports one every few seconds) can skip the
++    // recursive restorecon when no attribute was added.
++    mutable std::mutex relabel_lock_;
++    mutable std::map<std::string, ssize_t> relabeled_dirs_ GUARDED_BY(relabel_lock_);
+ };
+ 
+ // Exposed for testing
+-- 
+2.55.0
+

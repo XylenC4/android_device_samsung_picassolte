@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 16:03:34 +0100
+Subject: [PATCH 2/2] NetBpfLoad: accept interpreted programs on legacy kernels
+
+With ro.bpf.kver_override set (legacy kernel opt-in), a program the
+32-bit ARM JIT cannot compile is no longer a fatal error on 25Q2+: it
+is logged and runs in the eBPF interpreter.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ied68604cc0f97efc6243afca28fe05a8c5a40492
+---
+ bpf/loader/NetBpfLoad.cpp | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/bpf/loader/NetBpfLoad.cpp b/bpf/loader/NetBpfLoad.cpp
+index 1246f1c1f3..7e553de2f7 100644
+--- a/bpf/loader/NetBpfLoad.cpp
++++ b/bpf/loader/NetBpfLoad.cpp
+@@ -976,6 +976,8 @@ static int pinProg(const borrowed_fd& fd, const struct bpf_prog_def& progDef) {
+     return 0;
+ }
+ 
++static bool legacyKernelOptIn();
++
+ static int validateProg(const borrowed_fd& fd, const char* const progPinLoc) {
+     if (!isAtLeastKernelVersion(4, 14)) {
+         return 0;
+@@ -1003,6 +1005,13 @@ static int validateProg(const borrowed_fd& fd, const char* const progPinLoc) {
+     if (!isUser) ALOGD("prog %s id %d len jit:%d xlat:%d", progPinLoc, progId, jitLen, xlatLen);
+ 
+     if (!jitLen && api_level_full >= NETBPFLOAD_25Q2_VER) {
++        if (legacyKernelOptIn()) {
++            // 32-bit legacy kernels: the ARM JIT cannot compile every program.
++            // The interpreter runs them correctly, only slower.
++            ALOGW("Kernel eBPF JIT failure for %s, using the interpreter (legacy kernel)",
++                  progPinLoc);
++            return 0;
++        }
+         ALOGE("Kernel eBPF JIT failure for %s", progPinLoc);
+         return -ENOTSUP;
+     }
+-- 
+2.55.0
+

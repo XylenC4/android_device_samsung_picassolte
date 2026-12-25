@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 19:07:07 +0100
+Subject: [PATCH 19/24] init: Wait for killed processes before giving up on
+ unmounting /data
+
+When something still uses /data at the end of a shutdown, init kills all
+processes and tries to unmount it once more, 2 ms later. A daemon with
+several threads needs longer than that to give back its files. With one that
+ignores SIGTERM, for example of a KernelSU module, /data was never unmounted
+cleanly, and every start had to recover it. Keep trying for half a second.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: I7305faf1d1498984054873dcf09151e4bb233e63
+---
+ init/reboot.cpp | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/init/reboot.cpp b/init/reboot.cpp
+index a1eecbf66..0ade5752d 100644
+--- a/init/reboot.cpp
++++ b/init/reboot.cpp
+@@ -347,6 +347,10 @@ static void KillAllProcesses(bool force) {
+     WriteStringToFile(force ? "i" : "e", PROC_SYSRQ);
+ }
+ 
++// Processes that were killed need a moment to die and to give back their files, above all daemons with
++// several threads. Without this a single one that ignores SIGTERM keeps /data from being unmounted.
++static constexpr auto kKilledProcessesTimeout = 500ms;
++
+ static UmountStat UmountPartitions(std::chrono::milliseconds timeout, bool ota_update_in_progress) {
+     const bool immediate = timeout == 0ms;
+ 
+@@ -387,10 +391,19 @@ static UmountStat UmountPartitions(std::chrono::milliseconds timeout, bool ota_u
+             return UMOUNT_STAT_SUCCESS;
+         }
+ 
+-        if (stat == UMOUNT_STAT_NOT_AVAILABLE || immediate) {
++        if (stat == UMOUNT_STAT_NOT_AVAILABLE) {
+             return UMOUNT_STAT_ERROR;
+         }
+ 
++        if (immediate) {
++            if (t.duration() > kKilledProcessesTimeout) {
++                return UMOUNT_STAT_ERROR;
++            }
++            std::this_thread::sleep_for(20ms);
++            ReapAnyOutstandingChildren();
++            continue;
++        }
++
+         if ((timeout < t.duration())) {  // try umount at least once
+             return UMOUNT_STAT_TIMEOUT;
+         }
+-- 
+2.55.0
+

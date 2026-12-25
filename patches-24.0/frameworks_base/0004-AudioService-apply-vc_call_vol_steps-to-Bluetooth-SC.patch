@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 23:59:52 +0100
+Subject: [PATCH 04/77] AudioService: apply vc_call_vol_steps to Bluetooth SCO
+ as well
+
+VolumeStreamState widens the voice call index range to the Bluetooth
+SCO maximum when that is larger, so ro.config.vc_call_vol_steps=7 still
+gave 15 call volume steps. Apply the configured steps (and a matching
+default) to SCO too, unless ro.config.bt_sco_vol_steps sets it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I96ad2c937b9f19b1b664e885071ad3105667134b
+---
+ .../core/java/com/android/server/audio/AudioService.java  | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/services/core/java/com/android/server/audio/AudioService.java b/services/core/java/com/android/server/audio/AudioService.java
+index 6a5b5c12d..a35d2e8be 100644
+--- a/services/core/java/com/android/server/audio/AudioService.java
++++ b/services/core/java/com/android/server/audio/AudioService.java
+@@ -1633,6 +1633,14 @@ public class AudioService extends IAudioService.Stub
+         int maxCallVolume = SystemProperties.getInt("ro.config.vc_call_vol_steps", -1);
+         if (maxCallVolume != -1) {
+             MAX_STREAM_VOLUME[AudioSystem.STREAM_VOICE_CALL] = maxCallVolume;
++            // VolumeStreamState widens the voice call range to the Bluetooth SCO maximum
++            // when that is larger, which would override the configured call steps. Apply
++            // them to SCO as well unless ro.config.bt_sco_vol_steps sets SCO explicitly.
++            int maxScoVolume = SystemProperties.getInt("ro.config.bt_sco_vol_steps",
++                    maxCallVolume);
++            MAX_STREAM_VOLUME[AudioSystem.STREAM_BLUETOOTH_SCO] = maxScoVolume;
++            AudioSystem.DEFAULT_STREAM_VOLUME[AudioSystem.STREAM_BLUETOOTH_SCO] =
++                    (maxScoVolume * 3) / 4;
+         }
+ 
+         int defaultCallVolume = SystemProperties.getInt("ro.config.vc_call_vol_default", -1);
+-- 
+2.55.0
+

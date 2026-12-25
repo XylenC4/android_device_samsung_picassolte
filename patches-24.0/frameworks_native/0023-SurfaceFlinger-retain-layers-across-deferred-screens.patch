@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: html6405 <peter.schelchshorn@mhs-solutions.at>
+Date: Thu, 12 Nov 2026 21:26:44 +0100
+Subject: [PATCH 23/35] SurfaceFlinger: retain layers across deferred
+ screenshot rendering
+
+Screenshot snapshots keep raw Layer pointers across main-thread scheduler hops. Layer removal in between can destroy the object before release-fence callbacks access it.
+
+Keep shared strong ownership with the screenshot arguments, and dispatch final reference destruction to the main thread when the last capture copy is released on a Binder thread.
+
+Add regression tests for removal during capture and cleanup from another thread. Validation on GT-N8000: both regressions and eight existing capture tests pass; 20 captures concurrent with ten Settings/Home cycles complete without a SurfaceFlinger restart. Long-term stability testing remains ongoing.
+
+Change-Id: I333e5a2a55061baf07e754ac2b2223ba4a9dae5a
+---
+ services/surfaceflinger/SurfaceFlinger.cpp    | 24 +++++++++++
+ services/surfaceflinger/SurfaceFlinger.h      |  8 ++++
+ .../tests/unittests/CompositionTest.cpp       | 43 +++++++++++++++++++
+ .../tests/unittests/TestableSurfaceFlinger.h  |  5 +++
+ 4 files changed, 80 insertions(+)
+
+diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
+index 9128394aa1..6a7a135cc4 100644
+--- a/services/surfaceflinger/SurfaceFlinger.cpp
++++ b/services/surfaceflinger/SurfaceFlinger.cpp
+@@ -8392,6 +8392,29 @@ void SurfaceFlinger::attachReleaseFenceFutureToLayer(Layer* layer, LayerFE* laye
+     layer->prepareReleaseCallbacks(std::move(futureFence), layerStack);
+ }
+ 
++std::shared_ptr<const std::vector<sp<Layer>>> SurfaceFlinger::retainScreenshotLayers(
++        const std::vector<std::pair<Layer*, sp<LayerFE>>>& layers) {
++    if (layers.empty()) return {};
++
++    auto references = std::make_unique<std::vector<sp<Layer>>>();
++    references->reserve(layers.size());
++    for (const auto& [layer, _] : layers) {
++        references->push_back(sp<Layer>::fromExisting(layer));
++    }
++
++    // ScreenshotArgs also lives on Binder threads. Its last copy must not destroy
++    // a Layer there: Layer's destructor and scheduler bookkeeping require the main thread.
++    return {references.release(),
++            [flinger = sp<SurfaceFlinger>::fromExisting(this)](const auto* retainedLayers) {
++                if (std::this_thread::get_id() == flinger->mMainThreadId) {
++                    delete retainedLayers;
++                } else {
++                    (void)flinger->mScheduler->schedule(
++                            [retainedLayers] { delete retainedLayers; });
++                }
++            }};
++}
++
+ // Loop over all visible layers to see whether there's any protected layer. A protected layer is
+ // typically a layer with DRM contents, or have the GRALLOC_USAGE_PROTECTED set on the buffer.
+ // A protected layer has no implication on whether it's secure, which is explicitly set by
+@@ -8461,6 +8484,7 @@ SurfaceFlinger::setScreenshotSnapshotsAndDisplayState(ScreenshotArgs& args,
+                     return base::unexpected<status_t>(layersResult.error());
+                 }
+                 args.layers = std::move(layersResult.value());
++                args.layerReferences = retainScreenshotLayers(args.layers);
+                 args.hasProtectedLayer = layersHasProtectedLayer(args.layers);
+                 const bool hasProtectedOrDisallowedSecureLayers = args.hasProtectedLayer ||
+                         (!args.isSecure && layersHasSecureLayer(args.layers));
+diff --git a/services/surfaceflinger/SurfaceFlinger.h b/services/surfaceflinger/SurfaceFlinger.h
+index 9d8ef03454..4ab0393988 100644
+--- a/services/surfaceflinger/SurfaceFlinger.h
++++ b/services/surfaceflinger/SurfaceFlinger.h
+@@ -906,6 +906,11 @@ private:
+     // the layer to keep track of when its buffer can be released.
+     void attachReleaseFenceFutureToLayer(Layer* layer, LayerFE* layerFE, ui::LayerStack layerStack);
+ 
++    // Keep screenshot layers alive across scheduler hops and release them on the main thread.
++    std::shared_ptr<const std::vector<sp<Layer>>> retainScreenshotLayers(
++            const std::vector<std::pair<Layer*, sp<LayerFE>>>& layers)
++            REQUIRES(kMainThreadContext);
++
+     // Checks if a protected layer exists in a list of layers.
+     bool layersHasProtectedLayer(const std::vector<std::pair<Layer*, sp<LayerFE>>>& layers) const;
+ 
+@@ -960,6 +965,9 @@ private:
+         // List of all layer snapshots that are included in the screenshot
+         std::vector<std::pair<Layer*, sp<LayerFE>>> layers;
+ 
++        // Copies of these arguments share ownership until deferred rendering is finished.
++        std::shared_ptr<const std::vector<sp<Layer>>> layerReferences;
++
+         // If true, the layers in ScreenshotArgs.layers contains a protected layer.
+         bool hasProtectedLayer{false};
+ 
+diff --git a/services/surfaceflinger/tests/unittests/CompositionTest.cpp b/services/surfaceflinger/tests/unittests/CompositionTest.cpp
+index f7feda99bf..48178d3d17 100644
+--- a/services/surfaceflinger/tests/unittests/CompositionTest.cpp
++++ b/services/surfaceflinger/tests/unittests/CompositionTest.cpp
+@@ -165,6 +165,49 @@ public:
+     std::shared_ptr<renderengine::ExternalTexture> mCaptureScreenBuffer;
+ };
+ 
++TEST_F(CompositionTest, ScreenshotRetainsLayerAfterRemovalUntilLastCaptureCopyIsReleased) {
++    auto args = LayerCreationArgs(mFlinger.flinger(), sp<Client>(), "screenshot-layer",
++                                  ISurfaceComposerClient::eFXSurfaceEffect, LayerMetadata());
++    auto layer = sp<Layer>::make(args);
++    const wp<Layer> weakLayer = layer;
++    mFlinger.injectLegacyLayer(layer);
++
++    auto references = mFlinger.retainScreenshotLayers({{layer.get(), nullptr}});
++    auto deferredCaptureReferences = references;
++    mFlinger.releaseLegacyLayer(layer->sequence);
++    layer.clear();
++    references.reset();
++
++    {
++        auto retainedLayer = weakLayer.promote();
++        ASSERT_NE(nullptr, retainedLayer);
++        // This is the access that crashed after a scheduled screenshot outlived its Layer.
++        retainedLayer->prepareReleaseCallbacks(ftl::yield(FenceResult{Fence::NO_FENCE}),
++                                               ui::UNASSIGNED_LAYER_STACK);
++    }
++    deferredCaptureReferences.reset();
++    EXPECT_EQ(nullptr, weakLayer.promote());
++}
++
++TEST_F(CompositionTest, ScreenshotReleasedOnBinderThreadDefersLayerDestructionToMainThread) {
++    auto args = LayerCreationArgs(mFlinger.flinger(), sp<Client>(), "screenshot-layer",
++                                  ISurfaceComposerClient::eFXSurfaceEffect, LayerMetadata());
++    auto layer = sp<Layer>::make(args);
++    const wp<Layer> weakLayer = layer;
++    auto references = mFlinger.retainScreenshotLayers({{layer.get(), nullptr}});
++    layer.clear();
++
++    sp<MessageHandler> cleanup;
++    EXPECT_CALL(*mFlinger.scheduler(), postMessage(_))
++            .WillOnce(testing::SaveArg<0>(&cleanup));
++    std::thread([references = std::move(references)] {}).join();
++
++    EXPECT_NE(nullptr, weakLayer.promote());
++    ASSERT_NE(nullptr, cleanup);
++    cleanup->handleMessage(Message());
++    EXPECT_EQ(nullptr, weakLayer.promote());
++}
++
+ template <typename LayerCase>
+ void CompositionTest::displayRefreshCompositionDirtyGeometry() {
+     setupForceGeometryDirty();
+diff --git a/services/surfaceflinger/tests/unittests/TestableSurfaceFlinger.h b/services/surfaceflinger/tests/unittests/TestableSurfaceFlinger.h
+index b3d2c7523b..6c8b2aa8d1 100644
+--- a/services/surfaceflinger/tests/unittests/TestableSurfaceFlinger.h
++++ b/services/surfaceflinger/tests/unittests/TestableSurfaceFlinger.h
+@@ -488,6 +488,11 @@ public:
+         return mFlinger->getLayerSnapshotsForScreenshots(snapshotArgs);
+     }
+ 
++    auto retainScreenshotLayers(const std::vector<std::pair<Layer*, sp<LayerFE>>>& layers) {
++        ftl::FakeGuard guard(kMainThreadContext);
++        return mFlinger->retainScreenshotLayers(layers);
++    }
++
+     auto getDisplayNativePrimaries(const sp<IBinder>& displayToken,
+                                    ui::DisplayPrimaries& primaries) {
+         return mFlinger->SurfaceFlinger::getDisplayNativePrimaries(displayToken, primaries);
+-- 
+2.55.0
+

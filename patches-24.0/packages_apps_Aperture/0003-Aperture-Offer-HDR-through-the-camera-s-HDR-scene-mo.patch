@@ -1,0 +1,158 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 01:01:15 +0100
+Subject: [PATCH 03/10] Aperture: Offer HDR through the camera's HDR scene mode
+
+Cameras that list CONTROL_SCENE_MODE_HDR but have no HDR camera
+extension (HAL1 cameras behind the camera2 legacy layer, whose HAL
+merges the exposure bracket itself) now get the HDR effect too: the
+regular session is kept (no extension session) and the requests carry
+CONTROL_MODE_USE_SCENE_MODE + CONTROL_SCENE_MODE_HDR.
+
+An extension session is not an option on such devices: its preview
+forwarding (ImageReader -> ImageWriter attach) makes the Adreno 330
+driver map every forwarded buffer anew, and the app runs out of GPU
+address space after about 250 frames.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I5bd012b85095078998a51cab30ad85a6a3158c9d
+---
+ .../org/lineageos/aperture/CameraActivity.kt  | 19 +++++++++++
+ .../org/lineageos/aperture/models/Camera.kt   | 32 ++++++++++++++++++-
+ .../aperture/repositories/CameraRepository.kt | 14 ++++++--
+ 3 files changed, 61 insertions(+), 4 deletions(-)
+
+diff --git a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+index d8e3b8d..d67bb97 100644
+--- a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
++++ b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
+@@ -16,6 +16,8 @@ import android.graphics.Color
+ import android.graphics.Rect
+ import android.graphics.drawable.AnimatedVectorDrawable
+ import android.graphics.drawable.ColorDrawable
++import android.hardware.camera2.CameraMetadata
++import android.hardware.camera2.CaptureRequest
+ import android.icu.text.DecimalFormat
+ import android.net.Uri
+ import android.os.Build
+@@ -1692,6 +1694,23 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
+                 .setColorCorrectionAberrationMode(camera2Options.colorCorrectionAberrationMode)
+                 .setDistortionCorrectionMode(camera2Options.distortionCorrectionMode)
+                 .setHotPixelMode(camera2Options.hotPixelMode)
++                .apply {
++                    // HDR through the camera's scene mode (see Camera.usesHdrSceneMode)
++                    if (cameraConfiguration is CameraConfiguration.Photo &&
++                        cameraConfiguration.camera.usesHdrSceneMode(
++                            cameraConfiguration.extensionMode
++                        )
++                    ) {
++                        setCaptureRequestOption(
++                            CaptureRequest.CONTROL_MODE,
++                            CameraMetadata.CONTROL_MODE_USE_SCENE_MODE
++                        )
++                        setCaptureRequestOption(
++                            CaptureRequest.CONTROL_SCENE_MODE,
++                            CameraMetadata.CONTROL_SCENE_MODE_HDR
++                        )
++                    }
++                }
+                 .build()
+             )
+         }
+diff --git a/app/src/main/java/org/lineageos/aperture/models/Camera.kt b/app/src/main/java/org/lineageos/aperture/models/Camera.kt
+index 0847e6f..8e3908c 100644
+--- a/app/src/main/java/org/lineageos/aperture/models/Camera.kt
++++ b/app/src/main/java/org/lineageos/aperture/models/Camera.kt
+@@ -17,6 +17,7 @@ import androidx.camera.core.CameraState
+ import androidx.camera.core.ExperimentalLensFacing
+ import androidx.camera.core.ExperimentalZeroShutterLag
+ import androidx.camera.core.ImageCapture
++import androidx.camera.extensions.ExtensionMode
+ import androidx.camera.extensions.ExtensionsManager
+ import androidx.camera.video.Quality
+ import androidx.camera.video.Recorder
+@@ -39,7 +40,7 @@ class Camera private constructor(
+     cameraInfo: CameraInfo,
+     val logicalZoomRatios: SortedMap<Float, Float>,
+     additionalVideoFrameRates: Map<Quality, Map<FrameRate, Boolean>>,
+-    val supportedExtensionModes: Set<Int>,
++    extensionModes: Set<Int>,
+ ) {
+     /**
+      * The [androidx.camera.core.CameraSelector] for this camera.
+@@ -72,6 +73,25 @@ class Camera private constructor(
+ 
+     val intrinsicZoomRatio = cameraInfo.intrinsicZoomRatio
+ 
++    /**
++     * HDR through the camera's own HDR scene mode, for cameras that offer the scene mode but
++     * no HDR camera extension (e.g. HAL1 cameras behind the camera2 legacy layer, where the
++     * HAL merges the exposure bracket itself).
++     */
++    private val hdrViaSceneMode = ExtensionMode.HDR !in extensionModes &&
++            camera2CameraInfo.getCameraCharacteristic(
++                CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES
++            )?.contains(CameraMetadata.CONTROL_SCENE_MODE_HDR) == true
++
++    /**
++     * The [ExtensionMode.Mode]s the effect button offers: the camera extensions, plus HDR
++     * when it is available as a scene mode.
++     */
++    val supportedExtensionModes: Set<Int> = when (hdrViaSceneMode) {
++        true -> extensionModes + ExtensionMode.NONE + ExtensionMode.HDR
++        false -> extensionModes
++    }
++
+     private val imageCaptureCapabilities = ImageCapture.getImageCaptureCapabilities(cameraInfo)
+ 
+     val supportedPhotoOutputFormats = imageCaptureCapabilities.supportedOutputFormats.map {
+@@ -262,6 +282,16 @@ class Camera private constructor(
+         return supportedExtensionModes.contains(extensionMode)
+     }
+ 
++    /**
++     * Whether the HDR effect of this camera is its HDR scene mode rather than a camera
++     * extension: set on the regular capture session's requests, with no extension session.
++     *
++     * @param extensionMode The selected [ExtensionMode.Mode]
++     * @return True if [extensionMode] is HDR and HDR is offered through the scene mode
++     */
++    fun usesHdrSceneMode(extensionMode: Int) =
++        extensionMode == ExtensionMode.HDR && hdrViaSceneMode
++
+     fun supportsCameraMode(cameraMode: CameraMode): Boolean {
+         return when (cameraMode) {
+             CameraMode.VIDEO -> supportedVideoQualities.isNotEmpty()
+diff --git a/app/src/main/java/org/lineageos/aperture/repositories/CameraRepository.kt b/app/src/main/java/org/lineageos/aperture/repositories/CameraRepository.kt
+index e47ac48..03e502a 100644
+--- a/app/src/main/java/org/lineageos/aperture/repositories/CameraRepository.kt
++++ b/app/src/main/java/org/lineageos/aperture/repositories/CameraRepository.kt
+@@ -103,14 +103,22 @@ class CameraRepository(
+         )
+ 
+     /**
++     * The camera selector for a camera with an effect. HDR offered through the camera's
++     * scene mode keeps the plain selector (no extension session); the scene mode is set on
++     * the capture requests instead.
++     *
++     * @param camera The camera
++     * @param mode The [androidx.camera.extensions.ExtensionMode.Mode]
++     * @return The selector to bind the use cases with
+      * @see ExtensionsManager.getExtensionEnabledCameraSelector
+      */
+     fun getExtensionEnabledCameraSelector(
+         camera: Camera,
+         mode: Int,
+-    ): CameraSelector = extensionsManager.getExtensionEnabledCameraSelector(
+-        camera.cameraSelector, mode
+-    )
++    ): CameraSelector = when (camera.usesHdrSceneMode(mode)) {
++        true -> camera.cameraSelector
++        false -> extensionsManager.getExtensionEnabledCameraSelector(camera.cameraSelector, mode)
++    }
+ 
+     private fun CameraInfo.isInternalCameraAllowed(): Boolean {
+         val camera2CameraInfo = Camera2CameraInfo.from(this)
+-- 
+2.55.0
+

@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 15:38:22 +0100
+Subject: [PATCH 52/77] GraphicsEnvironment: Run apps that need a newer OpenGL
+ ES with ANGLE
+
+The driver of old GPUs has no OpenGL ES 3.1, but ANGLE has it if the Vulkan
+driver is good enough. A device says so with ro.gfx.angle.gles_version, a
+number like ro.opengles.version. Then
+
+* apps whose manifest demands a version that only ANGLE has run with it,
+* entries of config_angleAllowList may end with '*', for apps that need it
+  without telling, like Minecraft and its many package names,
+* apps that run with ANGLE get its version from
+  ActivityManager.getDeviceConfigurationInfo(),
+* app stores do as well (whoever may install apps), so that they offer
+  these apps.
+
+All other apps keep the driver of the device, which is faster.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: I8b927a048924be90a5078c2c7344300d84f2c40c
+---
+ core/java/android/app/ActivityManager.java    |  6 +-
+ core/java/android/os/GraphicsEnvironment.java | 80 ++++++++++++++++++-
+ .../server/pm/PackageManagerService.java      |  6 ++
+ .../server/wm/ActivityTaskManagerService.java |  7 +-
+ 4 files changed, 96 insertions(+), 3 deletions(-)
+
+diff --git a/core/java/android/app/ActivityManager.java b/core/java/android/app/ActivityManager.java
+index bdb28290e..c4c98d5af 100644
+--- a/core/java/android/app/ActivityManager.java
++++ b/core/java/android/app/ActivityManager.java
+@@ -68,6 +68,7 @@ import android.os.Build;
+ import android.os.Build.VERSION_CODES;
+ import android.os.Bundle;
+ import android.os.Debug;
++import android.os.GraphicsEnvironment;
+ import android.os.Handler;
+ import android.os.IBinder;
+ import android.os.IpcDataCache;
+@@ -5311,7 +5312,10 @@ public class ActivityManager {
+      */
+     public ConfigurationInfo getDeviceConfigurationInfo() {
+         try {
+-            return getTaskService().getDeviceConfigurationInfo();
++            final ConfigurationInfo info = getTaskService().getDeviceConfigurationInfo();
++            info.reqGlEsVersion =
++                    GraphicsEnvironment.getInstance().getGlEsVersion(info.reqGlEsVersion);
++            return info;
+         } catch (RemoteException e) {
+             throw e.rethrowFromSystemServer();
+         }
+diff --git a/core/java/android/os/GraphicsEnvironment.java b/core/java/android/os/GraphicsEnvironment.java
+index 92f42b1e8..9c549adf1 100644
+--- a/core/java/android/os/GraphicsEnvironment.java
++++ b/core/java/android/os/GraphicsEnvironment.java
+@@ -24,6 +24,7 @@ import android.content.ContentResolver;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.pm.ApplicationInfo;
++import android.content.pm.FeatureInfo;
+ import android.content.pm.IPackageManager;
+ import android.content.pm.PackageInfo;
+ import android.content.pm.PackageManager;
+@@ -71,6 +72,11 @@ public class GraphicsEnvironment {
+     private static final String SYSTEM_DRIVER_NAME = "system";
+     private static final String SYSTEM_DRIVER_VERSION_NAME = "";
+     private static final long SYSTEM_DRIVER_VERSION_CODE = 0;
++    /**
++     * Version of OpenGL ES that ANGLE has, like ro.opengles.version, on devices whose own driver
++     * has an older one.
++     */
++    private static final String PROPERTY_ANGLE_GLES_VERSION = "ro.gfx.angle.gles_version";
+     private static final String ANGLE_DRIVER_NAME = "angle";
+     private static final String ANGLE_DRIVER_VERSION_NAME = "";
+     private static final long ANGLE_DRIVER_VERSION_CODE = 0;
+@@ -177,6 +183,27 @@ public class GraphicsEnvironment {
+         Trace.traceEnd(Trace.TRACE_TAG_GRAPHICS);
+     }
+ 
++    /**
++     * Version of OpenGL ES that this app can use.
++     *
++     * @param driverVersion version of the device's own driver, like ro.opengles.version
++     * @return ANGLE's version if the app runs with it, otherwise driverVersion
++     */
++    public int getGlEsVersion(int driverVersion) {
++        return mShouldUseAngle ? getMaxGlEsVersion(driverVersion) : driverVersion;
++    }
++
++    /**
++     * Newest version of OpenGL ES that apps can get on this device. Those that need a newer one
++     * than the driver has run with ANGLE, see {@link #needsAngleForGlEsVersion}.
++     *
++     * @param driverVersion version of the device's own driver, like ro.opengles.version
++     * @return the version of the driver or of ANGLE, whichever is newer
++     */
++    public static int getMaxGlEsVersion(int driverVersion) {
++        return Math.max(driverVersion, SystemProperties.getInt(PROPERTY_ANGLE_GLES_VERSION, 0));
++    }
++
+     /**
+      * Switch the system to use ANGLE as the default GLES driver.
+      */
+@@ -486,7 +513,7 @@ public class GraphicsEnvironment {
+             Log.v(TAG, "ANGLE allowlist from config: " + allowListPackageList);
+         }
+         for (String allowedPackage : angleAllowListPackages) {
+-            if (allowedPackage.equals(packageName)) {
++            if (matchesPackage(allowedPackage, packageName)) {
+                 Log.v(
+                         TAG,
+                         "Package name "
+@@ -589,10 +616,61 @@ public class GraphicsEnvironment {
+             }
+         }
+ 
++        if (needsAngleForGlEsVersion(context, packageName)) {
++            Log.v(TAG, packageName + " needs a newer OpenGL ES than the driver has, enabling ANGLE");
++            return ANGLE_GL_DRIVER_CHOICE_ANGLE;
++        }
++
+         Log.v(TAG, "No special selections for ANGLE, returning default driver choice");
+         return ANGLE_GL_DRIVER_CHOICE_DEFAULT;
+     }
+ 
++    /**
++     * Compares a package name with an entry of the allowlist.
++     *
++     * @param entry a package name, or the beginning of one followed by '*'
++     * @param packageName name of the app
++     * @return whether the entry is for this app
++     */
++    private static boolean matchesPackage(String entry, String packageName) {
++        return entry.endsWith("*")
++                ? packageName.startsWith(entry.substring(0, entry.length() - 1))
++                : entry.equals(packageName);
++    }
++
++    /**
++     * Whether an app says in its manifest that it needs a version of OpenGL ES that ANGLE has on
++     * this device, but not its own driver. PROPERTY_ANGLE_GLES_VERSION is only set on such devices.
++     *
++     * @param context context of the app
++     * @param packageName name of the app
++     * @return true if the app can only run with ANGLE
++     */
++    private static boolean needsAngleForGlEsVersion(Context context, String packageName) {
++        final int angleVersion = SystemProperties.getInt(PROPERTY_ANGLE_GLES_VERSION, 0);
++        final int driverVersion = SystemProperties.getInt("ro.opengles.version", 0);
++        if (angleVersion <= driverVersion) {
++            return false;
++        }
++        try {
++            final PackageInfo info = context.getPackageManager().getPackageInfo(packageName,
++                    PackageManager.GET_CONFIGURATIONS);
++            if (info.reqFeatures == null) {
++                return false;
++            }
++            for (FeatureInfo feature : info.reqFeatures) {
++                if (feature.name == null && (feature.flags & FeatureInfo.FLAG_REQUIRED) != 0
++                        && feature.reqGlEsVersion > driverVersion
++                        && feature.reqGlEsVersion <= angleVersion) {
++                    return true;
++                }
++            }
++        } catch (PackageManager.NameNotFoundException e) {
++            Log.w(TAG, "Can't look up what " + packageName + " needs", e);
++        }
++        return false;
++    }
++
+     /**
+      * Get the ANGLE package name.
+      */
+diff --git a/services/core/java/com/android/server/pm/PackageManagerService.java b/services/core/java/com/android/server/pm/PackageManagerService.java
+index 737aeecae..0955b3d69 100644
+--- a/services/core/java/com/android/server/pm/PackageManagerService.java
++++ b/services/core/java/com/android/server/pm/PackageManagerService.java
+@@ -140,6 +140,7 @@ import android.os.Build;
+ import android.os.Bundle;
+ import android.os.Environment;
+ import android.os.FileUtils;
++import android.os.GraphicsEnvironment;
+ import android.os.Handler;
+ import android.os.HandlerThread;
+ import android.os.IBinder;
+@@ -5783,6 +5784,11 @@ public class PackageManagerService implements PackageSender, TestUtilityService
+             final FeatureInfo fi = new FeatureInfo();
+             fi.reqGlEsVersion = SystemProperties.getInt("ro.opengles.version",
+                     FeatureInfo.GL_ES_VERSION_UNDEFINED);
++            // App stores ask on behalf of the apps they want to install, which may run with ANGLE.
++            if (mContext.checkCallingOrSelfPermission(Manifest.permission.INSTALL_PACKAGES)
++                    == PERMISSION_GRANTED) {
++                fi.reqGlEsVersion = GraphicsEnvironment.getMaxGlEsVersion(fi.reqGlEsVersion);
++            }
+             res.add(fi);
+ 
+             return new ParceledListSlice<>(res);
+diff --git a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
+index e3ea3454e..2c787212b 100644
+--- a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
++++ b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
+@@ -216,6 +216,7 @@ import android.os.Binder;
+ import android.os.Build;
+ import android.os.Bundle;
+ import android.os.FactoryTest;
++import android.os.GraphicsEnvironment;
+ import android.os.Handler;
+ import android.os.IBinder;
+ import android.os.IUserManager;
+@@ -1186,6 +1187,9 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
+     @Override
+     public ConfigurationInfo getDeviceConfigurationInfo() {
+         ConfigurationInfo config = new ConfigurationInfo();
++        // App stores ask on behalf of the apps they want to install, which may run with ANGLE.
++        final boolean installer = checkCallingPermission(Manifest.permission.INSTALL_PACKAGES)
++                == PERMISSION_GRANTED;
+         synchronized (mGlobalLock) {
+             final Configuration globalConfig = getGlobalConfigurationForCallingPid();
+             config.reqTouchScreen = globalConfig.touchscreen;
+@@ -1199,7 +1203,8 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
+                     && globalConfig.keyboard != Configuration.KEYBOARD_NOKEYS) {
+                 config.reqInputFeatures |= ConfigurationInfo.INPUT_FEATURE_HARD_KEYBOARD;
+             }
+-            config.reqGlEsVersion = GL_ES_VERSION;
++            config.reqGlEsVersion = installer
++                    ? GraphicsEnvironment.getMaxGlEsVersion(GL_ES_VERSION) : GL_ES_VERSION;
+         }
+         return config;
+     }
+-- 
+2.55.0
+

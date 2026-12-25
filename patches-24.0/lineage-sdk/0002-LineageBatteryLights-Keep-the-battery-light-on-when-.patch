@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 03:30:12 +0100
+Subject: [PATCH 2/8] LineageBatteryLights: Keep the battery light on when
+ fully charged by default
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I1bc60d9576da08de2eef70d42b36f7dd12f16267
+---
+ .../internal/notification/LineageBatteryLights.java          | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/sdk/src/java/org/lineageos/internal/notification/LineageBatteryLights.java b/sdk/src/java/org/lineageos/internal/notification/LineageBatteryLights.java
+index 5118b3a8..9fb7afe1 100644
+--- a/sdk/src/java/org/lineageos/internal/notification/LineageBatteryLights.java
++++ b/sdk/src/java/org/lineageos/internal/notification/LineageBatteryLights.java
+@@ -261,10 +261,11 @@ public final class LineageBatteryLights {
+                     LineageSettings.System.BATTERY_LIGHT_ENABLED,
+                     1, UserHandle.USER_CURRENT) != 0;
+ 
+-            // Battery light disabled if fully charged
++            // Battery light disabled if fully charged (default off: keep showing the full color;
++            // keep in sync with LineageParts' BatteryLightSettings)
+             mLightFullChargeDisabled = LineageSettings.System.getIntForUser(resolver,
+                     LineageSettings.System.BATTERY_LIGHT_FULL_CHARGE_DISABLED,
+-                    1, UserHandle.USER_CURRENT) != 0;
++                    0, UserHandle.USER_CURRENT) != 0;
+ 
+             // Low battery pulse
+             mLedPulseEnabled = LineageSettings.System.getIntForUser(resolver,
+-- 
+2.55.0
+

@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 02:07:25 +0100
+Subject: [PATCH 46/77] PackageInstallerSession: Give an unmatched .dm to the
+ base APK
+
+Google Play delivered Play services' cloud profile as
+com.google.android.gms.dm next to a base APK of another name. It matched
+no APK, so it stayed in the app directory unused: ART only reads
+base.dm. Without a profile, a package used by other apps is compiled
+with the "speed" filter, which 32-bit dex2oat can't finish for Play
+services (bad_alloc after ~5 min, or artd's 9.5 min timeout), so it ran
+from "verify" and every background dexopt wasted minutes of CPU.
+
+When the base APK got no .dm and exactly one .dm of the session matched
+no APK, stage it as the base APK's. ART checks the profile's and vdex's
+dex checksums, so a .dm that belongs to nothing here is still ignored.
+Tested: with base.dm, Play services compiles with speed-profile in about
+a minute (53 MB odex + 6.7 MB app image); a session with "<pkg>-main.apk"
+and "<pkg>.dm" now installs base.dm and compiles with reason install-dm.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I5c5b266c0e4074f1425717d496d266e1d3e87aa7
+---
+ .../server/pm/PackageInstallerSession.java    | 50 +++++++++++++++++++
+ 1 file changed, 50 insertions(+)
+
+diff --git a/services/core/java/com/android/server/pm/PackageInstallerSession.java b/services/core/java/com/android/server/pm/PackageInstallerSession.java
+index 268c82df6..9ba9c9869 100644
+--- a/services/core/java/com/android/server/pm/PackageInstallerSession.java
++++ b/services/core/java/com/android/server/pm/PackageInstallerSession.java
+@@ -4671,6 +4671,14 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
+             CollectionUtils.addAll(stagedSplitTypes, apk.getSplitTypes());
+         }
+ 
++        // Google Play has delivered Play services' cloud profile as "<package>.dm" next to a base
++        // APK of another name. It matched no APK, so ART never read it; without a profile a
++        // package used by other apps is compiled with the "speed" filter, which 32-bit dex2oat
++        // cannot finish for Play services. Give such an orphan to the base APK.
++        if (baseApk != null && !isArchivedInstallation()) {
++            maybeStageOrphanDexMetadataForBaseLocked(mResolvedBaseFile, artManagedFilePaths);
++        }
++
+         if (com.android.art.flags.Flags.artManagedInstallFilesValidationApi()) {
+             validateArtManagedInstallFiles(artManagedFilePaths);
+         } else {
+@@ -5036,6 +5044,48 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
+         }
+     }
+ 
++    /**
++     * Brief: when the staged base APK got no dex metadata (.dm) file and exactly one .dm of the
++     * session matched no APK, stages that file as the base APK's .dm. ART checks a profile's and
++     * a vdex's dex checksums before using them, so a .dm that belongs to nothing here is ignored
++     * at dexopt exactly as it was before.
++     *
++     * @param baseFile the staged base APK (stageDir/base.apk)
++     * @param artManagedFilePaths the session's ART-managed install files; updated on a rename
++     * @throws PackageManagerException if the file name is invalid or the rename fails
++     */
++    @GuardedBy("mLock")
++    private void maybeStageOrphanDexMetadataForBaseLocked(File baseFile,
++            List<String> artManagedFilePaths) throws PackageManagerException {
++        final File baseDm = new File(ArtManagedInstallFileHelper.getTargetPathForApk(
++                baseFile.getPath() + ".dm", baseFile.getPath()));
++        if (mResolvedStagedFiles.contains(baseDm)) {
++            return;
++        }
++        String orphan = null;
++        for (String path : artManagedFilePaths) {
++            if (!path.endsWith(".dm") || mResolvedStagedFiles.contains(new File(path))) {
++                continue;
++            }
++            if (orphan != null) {
++                return; // More than one: no way to tell which one is the base APK's.
++            }
++            orphan = path;
++        }
++        if (orphan == null) {
++            return;
++        }
++        final File orphanFile = new File(orphan);
++        if (!FileUtils.isValidExtFilename(orphanFile.getName())) {
++            throw new PackageManagerException(
++                    INSTALL_FAILED_INVALID_APK, "Invalid filename: " + orphanFile);
++        }
++        Slog.i(TAG, "Session " + sessionId + ": using unmatched " + orphanFile.getName()
++                + " as the dex metadata of " + baseFile.getName());
++        stageFileLocked(orphanFile, baseDm);
++        artManagedFilePaths.set(artManagedFilePaths.indexOf(orphan), baseDm.getAbsolutePath());
++    }
++
+     private IncrementalFileStorages getIncrementalFileStorages() {
+         synchronized (mLock) {
+             return mIncrementalFileStorages;
+-- 
+2.55.0
+

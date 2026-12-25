@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 13:14:32 +0100
+Subject: [PATCH 76/77] hwui: fall back to ashmem when memfd sealing is
+ unsupported
+
+Bitmap.writeToParcel() with bitmap_use_memfd creates a memfd and seals
+it. Legacy kernels (3.4 with a memfd_create backport) have no sealing,
+so every large Bitmap sent over binder failed with "Could not copy
+bitmap to parcel blob" (e.g. Chrome crashing when YouTube publishes
+media session artwork). Probe sealing once and use ashmem without it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Iaa1f4e18383bc2548f0c80d9896788f37f0ab4da
+(cherry picked from commit 29c42294a317a6c3790e3a7cbfc4c128b216fadb)
+
+[XylenC4: lineage-24.0 dropped the ashmem path of writeBlob; restored it for kernels without memfd sealing]
+---
+ libs/hwui/jni/Bitmap.cpp | 76 ++++++++++++++++++++++++++++++----------
+ 1 file changed, 57 insertions(+), 19 deletions(-)
+
+diff --git a/libs/hwui/jni/Bitmap.cpp b/libs/hwui/jni/Bitmap.cpp
+index e01c42fad..925d76185 100644
+--- a/libs/hwui/jni/Bitmap.cpp
++++ b/libs/hwui/jni/Bitmap.cpp
+@@ -2,6 +2,7 @@
+ #include "Bitmap.h"
+ 
+ #include <android-base/unique_fd.h>
++#include <cutils/ashmem.h>
+ #include <com_android_graphics_hwui_flags.h>
+ #include <fcntl.h>
+ #include <hwui/Bitmap.h>
+@@ -782,6 +783,22 @@ static binder_status_t writeBlobFromFd(AParcel* parcel, int32_t size, int fd) {
+     return STATUS_OK;
+ }
+ 
++// Legacy kernels (e.g. 3.4 with a memfd_create() backport) can create memfds
++// but do not support file sealing. Probe once and fall back to ashmem there,
++// otherwise every large Bitmap sent over binder fails to parcel.
++static bool memfdSealingSupported() {
++    static const bool supported = [] {
++        base::unique_fd fd(syscall(__NR_memfd_create, "hwui_seal_probe",
++                                   MFD_CLOEXEC | MFD_ALLOW_SEALING));
++        if (fd.get() < 0) {
++            return false;
++        }
++        return fcntl(fd.get(), F_ADD_SEALS,
++                     F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_FUTURE_WRITE) == 0;
++    }();
++    return supported;
++}
++
+ static binder_status_t writeBlob(AParcel* parcel, uint64_t bitmapId, const SkBitmap& bitmap,
+                                  bool immutable) {
+     const size_t size = bitmap.computeByteSize();
+@@ -797,27 +814,48 @@ static binder_status_t writeBlob(AParcel* parcel, uint64_t bitmapId, const SkBit
+                                             bitmap.width(), bitmap.height(), size);
+         base::unique_fd fd;
+ 
+-        fd.reset(syscall(__NR_memfd_create, ashmemId.c_str(), MFD_CLOEXEC | MFD_ALLOW_SEALING));
+-        if (fd.get() < 0) {
+-            return STATUS_NO_MEMORY;
+-        }
++        if (memfdSealingSupported()) {
++            fd.reset(syscall(__NR_memfd_create, ashmemId.c_str(), MFD_CLOEXEC | MFD_ALLOW_SEALING));
++            if (fd.get() < 0) {
++                return STATUS_NO_MEMORY;
++            }
+ 
+-        ssize_t written = write(fd.get(), data, size);
+-        if (written != size) {
+-            return STATUS_NO_MEMORY;
+-        }
++            ssize_t written = write(fd.get(), data, size);
++            if (written != size) {
++                return STATUS_NO_MEMORY;
++            }
+ 
+-        if (fcntl(fd, F_ADD_SEALS,
+-                    // Disallow growing / shrinking.
+-                    F_SEAL_GROW | F_SEAL_SHRINK
+-                    // If immutable, disallow writing.
+-                    // Use F_SEAL_FUTURE_WRITE instead of F_SEAL_WRITE to work around a bug in
+-                    // pre-6.7 kernels.
+-                    // There are no writable mappings made prior to this, so both seals are
+-                    // functionally equivalent.
+-                    // See: b/409846908#comment39
+-                    | (immutable ? F_SEAL_FUTURE_WRITE : 0))) {
+-            return STATUS_UNKNOWN_ERROR;
++            if (fcntl(fd, F_ADD_SEALS,
++                      // Disallow growing / shrinking.
++                      F_SEAL_GROW | F_SEAL_SHRINK
++                      // If immutable, disallow writing.
++                      // Use F_SEAL_FUTURE_WRITE instead of F_SEAL_WRITE to work around a bug in
++                      // pre-6.7 kernels.
++                      // There are no writable mappings made prior to this, so both seals are
++                      // functionally equivalent.
++                      // See: b/409846908#comment39
++                      | (immutable ? F_SEAL_FUTURE_WRITE : 0))) {
++                return STATUS_UNKNOWN_ERROR;
++            }
++        } else {
++            // Legacy kernels without memfd sealing: use ashmem.
++            fd.reset(ashmem_create_region(ashmemId.c_str(), size));
++            if (fd.get() < 0) {
++                return STATUS_NO_MEMORY;
++            }
++
++            {
++                void* dest = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd.get(), 0);
++                if (dest == MAP_FAILED) {
++                    return STATUS_NO_MEMORY;
++                }
++                memcpy(dest, data, size);
++                munmap(dest, size);
++            }
++
++            if (immutable && ashmem_set_prot_region(fd.get(), PROT_READ) < 0) {
++                return STATUS_UNKNOWN_ERROR;
++            }
+         }
+ 
+         // Workaround b/149851140 in AParcel_writeParcelFileDescriptor
+-- 
+2.55.0
+

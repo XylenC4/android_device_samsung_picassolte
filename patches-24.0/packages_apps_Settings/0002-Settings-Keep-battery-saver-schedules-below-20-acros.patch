@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 17:43:25 +0100
+Subject: [PATCH 2/7] Settings: Keep battery saver schedules below 20% across
+ reboots
+
+BatterySettingsMigrateChecker.verifySaverConfiguration() runs at every
+boot and treated any trigger level under
+BatterySaverScheduleRadioButtonsController.TRIGGER_LEVEL_MIN (20%) as
+invalid, so a 15% schedule set with the slider went back to 20%.
+
+Clamp to the slider's own minimum instead (new
+BatterySaverScheduleSeekBarController.MIN_TRIGGER_LEVEL, 5%).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Iadd00c14f322c67dda65dc4e36ab66de8dee4b98
+---
+ .../fuelgauge/BatterySettingsMigrateChecker.java      | 11 +++++++----
+ .../BatterySaverScheduleSeekBarController.java        |  2 ++
+ .../fuelgauge/BatterySettingsMigrateCheckerTest.java  |  8 ++++----
+ 3 files changed, 13 insertions(+), 8 deletions(-)
+
+diff --git a/src/com/android/settings/fuelgauge/BatterySettingsMigrateChecker.java b/src/com/android/settings/fuelgauge/BatterySettingsMigrateChecker.java
+index 35caf3ab463..5c06d07fc05 100644
+--- a/src/com/android/settings/fuelgauge/BatterySettingsMigrateChecker.java
++++ b/src/com/android/settings/fuelgauge/BatterySettingsMigrateChecker.java
+@@ -25,7 +25,7 @@ import android.util.Log;
+ 
+ import androidx.annotation.VisibleForTesting;
+ 
+-import com.android.settings.fuelgauge.batterysaver.BatterySaverScheduleRadioButtonsController;
++import com.android.settings.fuelgauge.batterysaver.BatterySaverScheduleSeekBarController;
+ import com.android.settingslib.fuelgauge.BatterySaverUtils;
+ 
+ import java.util.List;
+@@ -93,13 +93,16 @@ public final class BatterySettingsMigrateChecker extends BroadcastReceiver {
+         final ContentResolver resolver = context.getContentResolver();
+         final int threshold =
+                 Settings.Global.getInt(resolver, Settings.Global.LOW_POWER_MODE_TRIGGER_LEVEL, 0);
+-        // Force refine the invalid scheduled battery level.
+-        if (threshold < BatterySaverScheduleRadioButtonsController.TRIGGER_LEVEL_MIN
++        // Force refine the invalid scheduled battery level. The schedule slider goes down to
++        // BatterySaverScheduleSeekBarController.MIN_TRIGGER_LEVEL (5%), so only values below
++        // that are invalid; checking against the radio button default (20%) reset a valid 15%
++        // back to 20% on every boot.
++        if (threshold < BatterySaverScheduleSeekBarController.MIN_TRIGGER_LEVEL
+                 && threshold > 0) {
+             Settings.Global.putInt(
+                     resolver,
+                     Settings.Global.LOW_POWER_MODE_TRIGGER_LEVEL,
+-                    BatterySaverScheduleRadioButtonsController.TRIGGER_LEVEL_MIN);
++                    BatterySaverScheduleSeekBarController.MIN_TRIGGER_LEVEL);
+             Log.w(TAG, "Reset invalid scheduled battery level from: " + threshold);
+         }
+         // Force removing the 'schedule by routine' state.
+diff --git a/src/com/android/settings/fuelgauge/batterysaver/BatterySaverScheduleSeekBarController.java b/src/com/android/settings/fuelgauge/batterysaver/BatterySaverScheduleSeekBarController.java
+index 339575400d8..35b09e79f4b 100644
+--- a/src/com/android/settings/fuelgauge/batterysaver/BatterySaverScheduleSeekBarController.java
++++ b/src/com/android/settings/fuelgauge/batterysaver/BatterySaverScheduleSeekBarController.java
+@@ -53,6 +53,8 @@ public class BatterySaverScheduleSeekBarController
+     public static final int MIN_SEEKBAR_VALUE = 1;
+     public static final String KEY_BATTERY_SAVER_SEEK_BAR = "battery_saver_seek_bar";
+     private static final int LEVEL_UNIT_SCALE = 5;
++    /** Lowest battery percentage the schedule can be set to (5%). */
++    public static final int MIN_TRIGGER_LEVEL = MIN_SEEKBAR_VALUE * LEVEL_UNIT_SCALE;
+ 
+     @VisibleForTesting public SeekBarPreference mSeekBarPreference;
+     private Context mContext;
+diff --git a/tests/robotests/src/com/android/settings/fuelgauge/BatterySettingsMigrateCheckerTest.java b/tests/robotests/src/com/android/settings/fuelgauge/BatterySettingsMigrateCheckerTest.java
+index 0738ebf907b..1dbf7ff3ddd 100644
+--- a/tests/robotests/src/com/android/settings/fuelgauge/BatterySettingsMigrateCheckerTest.java
++++ b/tests/robotests/src/com/android/settings/fuelgauge/BatterySettingsMigrateCheckerTest.java
+@@ -33,7 +33,7 @@ import android.content.pm.PackageManager;
+ import android.os.UserHandle;
+ 
+ import com.android.settings.TestUtils;
+-import com.android.settings.fuelgauge.batterysaver.BatterySaverScheduleRadioButtonsController;
++import com.android.settings.fuelgauge.batterysaver.BatterySaverScheduleSeekBarController;
+ 
+ import org.junit.After;
+ import org.junit.Before;
+@@ -87,18 +87,18 @@ public final class BatterySettingsMigrateCheckerTest {
+ 
+     @Test
+     public void onReceive_invalidScheduledLevel_resetScheduledValue() {
+-        final int invalidScheduledLevel = 5;
++        final int invalidScheduledLevel = 3;
+         setScheduledLevel(invalidScheduledLevel);
+ 
+         mBatterySettingsMigrateChecker.onReceive(mContext, BOOT_COMPLETED_INTENT);
+ 
+         assertThat(getScheduledLevel())
+-                .isEqualTo(BatterySaverScheduleRadioButtonsController.TRIGGER_LEVEL_MIN);
++                .isEqualTo(BatterySaverScheduleSeekBarController.MIN_TRIGGER_LEVEL);
+     }
+ 
+     @Test
+     public void onReceive_validScheduledLevel_notResetScheduledValue() {
+-        final int validScheduledLevel = BatterySaverScheduleRadioButtonsController.TRIGGER_LEVEL_MIN;
++        final int validScheduledLevel = 15;
+         setScheduledLevel(validScheduledLevel);
+ 
+         mBatterySettingsMigrateChecker.onReceive(mContext, BOOT_COMPLETED_INTENT);
+-- 
+2.55.0
+

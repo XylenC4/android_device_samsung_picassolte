@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 22:28:01 +0100
+Subject: [PATCH 44/77] am: Don't show or re-show input ANR dialogs for apps
+ that recovered
+
+Since Android 13, "Wait" on an input ANR dialog reschedules the dialog
+5 s later; only an input "responsive again" event cancels it
+(inputDispatchingResumed -> handleDismissAnrDialogs).
+
+But the ANR report (stack dumps) takes several seconds, 20 s on slow
+devices. When the app recovers during the report, the responsive event
+arrives before any dialog exists, so nothing is cancelled: the dialog
+then shows for a working app, and every "Wait" brings it back 5 s later,
+forever, since no new responsive event will ever come.
+
+Track whether input dispatching to a process is unresponsive in
+ProcessErrorStateRecord: set when an input (continuous) ANR is raised
+in AnrHelper, cleared in handleDismissAnrDialogs. handleShowAnrUi skips
+input ANR dialogs, first or re-shown, of processes that are responsive
+again. A process that stays frozen still gets its dialog, and it still
+comes back after "Wait" until the app responds.
+
+Tested on hlte with a frozen (SIGSTOP) app: resumed 1 s after the ANR,
+no dialog at all (before: dialog 10 s later, back 5 s after each Wait);
+kept frozen, dialog, back after Wait, gone once resumed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I35c08194917eb718f1143d6fd95f8de87c81f153
+---
+ .../java/com/android/server/am/AnrHelper.java |  6 +++++
+ .../java/com/android/server/am/AppErrors.java | 12 +++++++++
+ .../server/am/ProcessErrorStateRecord.java    | 27 +++++++++++++++++++
+ 3 files changed, 45 insertions(+)
+
+diff --git a/services/core/java/com/android/server/am/AnrHelper.java b/services/core/java/com/android/server/am/AnrHelper.java
+index a53fbcac6..a89aa0ee6 100644
+--- a/services/core/java/com/android/server/am/AnrHelper.java
++++ b/services/core/java/com/android/server/am/AnrHelper.java
+@@ -126,6 +126,12 @@ class AnrHelper {
+             TimeoutRecord timeoutRecord, boolean isContinuousAnr) {
+         try {
+             timeoutRecord.mLatencyTracker.appNotRespondingStarted();
++            if (isContinuousAnr) {
++                // Input ANR: the app counts as unresponsive until the input system reports it
++                // responsive again (AppErrors.handleDismissAnrDialogs), even if this ANR is
++                // skipped below as a duplicate.
++                anrProcess.mErrorState.setInputDispatchingUnresponsive(true);
++            }
+             final int incomingPid = anrProcess.mPid;
+             timeoutRecord.mLatencyTracker.waitingOnAnrRecordLockStarted();
+             synchronized (mAnrRecords) {
+diff --git a/services/core/java/com/android/server/am/AppErrors.java b/services/core/java/com/android/server/am/AppErrors.java
+index 245a64e98..9c7e5ae98 100644
+--- a/services/core/java/com/android/server/am/AppErrors.java
++++ b/services/core/java/com/android/server/am/AppErrors.java
+@@ -1147,6 +1147,16 @@ class AppErrors {
+         }
+         synchronized (mProcLock) {
+             final ProcessErrorStateRecord errState = proc.mErrorState;
++            if (data.isContinuousAnr && !errState.isInputDispatchingUnresponsive()) {
++                // Input ANR of an app that is responsive again: it recovered while the ANR was
++                // being reported, or after "Wait" (this is the re-shown dialog). Showing it now
++                // would bring it back after every "Wait", since no new "responsive" event comes.
++                Slog.i(TAG, "Not showing ANR dialog, app is responsive again: " + proc);
++                errState.setNotResponding(false);
++                errState.setNotRespondingReport(null);
++                errState.setAnrData(null);
++                return;
++            }
+             errState.setAnrData(data);
+             if (!proc.isPersistent()) {
+                 packageList = proc.getPackageListWithVersionCode();
+@@ -1202,6 +1212,8 @@ class AppErrors {
+     void handleDismissAnrDialogs(ProcessRecord proc) {
+         synchronized (mProcLock) {
+             final ProcessErrorStateRecord errState = proc.mErrorState;
++            // The app is responsive again: an input ANR dialog still being prepared won't show
++            errState.setInputDispatchingUnresponsive(false);
+ 
+             // Cancel any rescheduled ANR dialogs
+             mService.mUiHandler.removeMessages(
+diff --git a/services/core/java/com/android/server/am/ProcessErrorStateRecord.java b/services/core/java/com/android/server/am/ProcessErrorStateRecord.java
+index 12186f911..859b2137b 100644
+--- a/services/core/java/com/android/server/am/ProcessErrorStateRecord.java
++++ b/services/core/java/com/android/server/am/ProcessErrorStateRecord.java
+@@ -147,6 +147,15 @@ class ProcessErrorStateRecord {
+     @CompositeRWLock({"mService", "mProcLock"})
+     private AppNotRespondingDialog.Data mAnrData;
+ 
++    /**
++     * Whether input dispatching to the app is unresponsive right now: set when an input ANR
++     * (continuous ANR) is raised, cleared when the input system reports the app responsive again.
++     * The ANR report takes a few seconds, so an app can recover before its dialog shows; the
++     * dialog is then skipped instead of showing for a working app and coming back after every
++     * "Wait" (only a new "responsive" event would cancel the re-show, and none comes).
++     */
++    private volatile boolean mInputDispatchingUnresponsive;
++
+     /**
+      * Annotation from process killed due to an ANR.
+      */
+@@ -317,6 +326,24 @@ class ProcessErrorStateRecord {
+         return mAnrData;
+     }
+ 
++    /**
++     * Reads whether input dispatching to the app is unresponsive right now.
++     *
++     * @return true between an input ANR and the app becoming responsive again
++     */
++    boolean isInputDispatchingUnresponsive() {
++        return mInputDispatchingUnresponsive;
++    }
++
++    /**
++     * Records whether input dispatching to the app is unresponsive right now.
++     *
++     * @param unresponsive true when an input ANR is raised, false when the app responds again
++     */
++    void setInputDispatchingUnresponsive(boolean unresponsive) {
++        mInputDispatchingUnresponsive = unresponsive;
++    }
++
+     ProcessErrorStateRecord(ProcessRecord app) {
+         mApp = app;
+         mService = app.mService;
+-- 
+2.55.0
+

@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 02:00:29 +0100
+Subject: [PATCH 23/77] PowerManagerService: Preview the button brightness and
+ default to a 1 s timeout
+
+The button backlight settings dialog previews its slider through the
+window's buttonBrightness, but with "light buttons only when pressed" (or
+an elapsed button timeout) the keys stayed dark while dragging. Light the
+keys whenever a window asks for a button brightness.
+
+Default the button backlight timeout to 1 s.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ibfd2fd57f24c2da40bf67da4cb5edf8456a767de
+---
+ .../server/power/PowerManagerService.java      | 18 +++++++++++++++---
+ 1 file changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/services/core/java/com/android/server/power/PowerManagerService.java b/services/core/java/com/android/server/power/PowerManagerService.java
+index e66cf35b9..639a6b81e 100644
+--- a/services/core/java/com/android/server/power/PowerManagerService.java
++++ b/services/core/java/com/android/server/power/PowerManagerService.java
+@@ -340,7 +340,8 @@ public final class PowerManagerService extends SystemService
+ 
+     private static final SimpleDateFormat DATE_FORMAT = new SimpleDateFormat("MM-dd HH:mm:ss.SSS");
+ 
+-    private static final int DEFAULT_BUTTON_ON_DURATION = 5 * 1000;
++    // Default button backlight timeout; keep in sync with LineageParts' ButtonBacklightBrightness.
++    private static final int DEFAULT_BUTTON_ON_DURATION = 1 * 1000;
+ 
+     private final Context mContext;
+     private final ServiceThread mHandlerThread;
+@@ -3452,8 +3453,19 @@ public final class PowerManagerService extends SystemService
+                                 }
+                                 final long lastButtonActivityTimeout = mButtonTimeout +
+                                         powerGroup.getLastButtonActivityTimeLocked();
+-
+-                                if (mButtonTimeout != 0 && now > lastButtonActivityTimeout) {
++                                // A window asking for a button brightness (the button backlight
++                                // settings dialog previewing its slider) gets the keys lit even
++                                // with "only when pressed" or an elapsed button timeout.
++                                final boolean windowOverrideActive = isValidBrightness(
++                                        mButtonBrightnessOverrideFromWindowManager)
++                                        && mButtonBrightnessOverrideFromWindowManager
++                                                > PowerManager.BRIGHTNESS_MIN;
++
++                                if (windowOverrideActive && !mProximityPositive) {
++                                    mButtonsLight.setBrightness(buttonBrightness);
++                                    powerGroup.setButtonOnLocked(true);
++                                } else if (mButtonTimeout != 0
++                                        && now > lastButtonActivityTimeout) {
+                                     mButtonsLight.setBrightness(BRIGHTNESS_OFF_FLOAT);
+                                     powerGroup.setButtonOnLocked(false);
+                                 } else {
+-- 
+2.55.0
+

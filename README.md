@@ -1,5 +1,10 @@
 # LineageOS 23.2 (Android 16) for the Samsung Galaxy Tab Pro 10.1 LTE
 
+> ⚠️ **Branch `lineage-24.0`: NOT TESTED.** This is an unfinished LineageOS 24.0 (Android 17)
+> port that has never been compiled or booted. It boots SELinux permissive for bring-up.
+> For a working build use the `main` branch (LineageOS 23.2). See
+> [patches-24.0/README.md](patches-24.0/README.md) for the platform patch set and how to apply it.
+
 Unofficial device tree for the **Samsung Galaxy Tab Pro 10.1 LTE (SM-T525,
 codename `picassolte`, Qualcomm MSM8974, 32-bit)**.
 

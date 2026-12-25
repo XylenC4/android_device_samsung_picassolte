@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: eirikr <151315375+Oichkatzelesfrettschen@users.noreply.github.com>
+Date: Tue, 6 Oct 2026 01:55:43 -0700
+Subject: [PATCH 17/77] camera: use display priority for the legacy GL thread,
+ not urgent-display
+
+The legacy camera2 shim runs in the app process, and HandlerThread.run()
+sets the thread priority after opening the looper but before
+onLooperPrepared() opens the GL thread's started gate. Process
+.setThreadPriority(THREAD_PRIORITY_URGENT_DISPLAY) is privileged and throws
+SecurityException for an unprivileged app, which kills the GL thread before
+onLooperPrepared() and leaves waitUntilStarted() blocked through configure.
+THREAD_PRIORITY_DISPLAY is the priority the shim's own looper thread already
+runs at in the same process (measured nice -4, HTC/raw/m8-camera-legacy-thread-prio-387-20261006),
+so the GL producer rises well above the stock nice +10 without the privilege
+risk. Request threads stay at THREAD_PRIORITY_DEFAULT.
+
+Assisted-by: Codex CLI (gpt-6.1-sol)
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+(cherry picked from commit 0c4f58084fe8b8abed1b6dd70a34753d8a8ecbe7)
+(cherry picked from commit 427130239dd753b8c9f6d43d3861a572423e5950)
+---
+ core/java/android/hardware/camera2/legacy/GLThreadManager.java | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/core/java/android/hardware/camera2/legacy/GLThreadManager.java b/core/java/android/hardware/camera2/legacy/GLThreadManager.java
+index 277995062..122c6bb2b 100644
+--- a/core/java/android/hardware/camera2/legacy/GLThreadManager.java
++++ b/core/java/android/hardware/camera2/legacy/GLThreadManager.java
+@@ -153,7 +153,7 @@ public class GLThreadManager {
+     public GLThreadManager(int cameraId, int facing, CameraDeviceState state) {
+         mTextureRenderer = new SurfaceTextureRenderer(facing);
+         TAG = String.format("CameraDeviceGLThread-%d", cameraId);
+-        mGLHandlerThread = new RequestHandlerThread(TAG, Process.THREAD_PRIORITY_URGENT_DISPLAY,
++        mGLHandlerThread = new RequestHandlerThread(TAG, Process.THREAD_PRIORITY_DISPLAY,
+                 mGLHandlerCb);
+         mDeviceState = state;
+     }
+-- 
+2.55.0
+

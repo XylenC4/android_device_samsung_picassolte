@@ -1,0 +1,232 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: eirikr <151315375+Oichkatzelesfrettschen@users.noreply.github.com>
+Date: Mon, 28 Sep 2026 17:14:59 -0700
+Subject: [PATCH 61/77] camera2 legacy: report still exposure and ISO from EXIF
+ and the AE fps range
+
+HAL1 publishes per-capture exposure time, sensitivity and flash firing only
+in the EXIF of the JPEG it encodes, so the JPEG callback parses that EXIF
+and the request thread sets sensor.exposureTime, sensor.sensitivity and
+flash.state on the still request's own result copy, outside the mapper's
+params-keyed cache. control.aeTargetFpsRange comes from the live
+preview-fps-range with the floor/ceil rounding the advertised ranges use,
+and [60,60] while the HTC video mode 2 is active. AE/AWB state and color
+gains stay unreported because HAL1 exposes neither.
+
+Assisted-by: Claude Code (claude-opus-5-5)
+(cherry picked from commit b09cc6f8218f99afc76c01d6fb40a00bdf332fe4)
+(cherry picked from commit 67959612d2dc4805a9b061c49c8f561b1c027f80)
+(cherry picked from commit e97c34e0f02e5698dbe09e457856431294f35821)
+---
+ .../camera2/legacy/LegacyMetadataMapper.java  |  3 +
+ .../camera2/legacy/LegacyRequestMapper.java   |  6 ++
+ .../camera2/legacy/LegacyResultMapper.java    | 80 +++++++++++++++++++
+ .../camera2/legacy/RequestThreadManager.java  | 32 ++++++++
+ 4 files changed, 121 insertions(+)
+
+diff --git a/core/java/android/hardware/camera2/legacy/LegacyMetadataMapper.java b/core/java/android/hardware/camera2/legacy/LegacyMetadataMapper.java
+index 1d4a922bd..ec728eee0 100644
+--- a/core/java/android/hardware/camera2/legacy/LegacyMetadataMapper.java
++++ b/core/java/android/hardware/camera2/legacy/LegacyMetadataMapper.java
+@@ -877,6 +877,7 @@ public class LegacyMetadataMapper {
+                     CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION                 ,
+                     CaptureResult.CONTROL_AE_LOCK                                  ,
+                     CaptureResult.CONTROL_AE_MODE                                  ,
++                    CaptureResult.CONTROL_AE_TARGET_FPS_RANGE                      ,
+                     CaptureResult.CONTROL_AF_MODE                                  ,
+                     CaptureResult.CONTROL_AF_STATE                                 ,
+                     CaptureResult.CONTROL_AWB_MODE                                 ,
+@@ -894,6 +895,8 @@ public class LegacyMetadataMapper {
+                     CaptureResult.NOISE_REDUCTION_MODE                             ,
+                     CaptureResult.REQUEST_PIPELINE_DEPTH                           ,
+                     CaptureResult.SCALER_CROP_REGION                               ,
++                    CaptureResult.SENSOR_EXPOSURE_TIME                             ,
++                    CaptureResult.SENSOR_SENSITIVITY                               ,
+                     CaptureResult.SENSOR_TIMESTAMP                                 ,
+                     CaptureResult.STATISTICS_FACE_DETECT_MODE                      ,
+ //                    CaptureResult.STATISTICS_FACES                                 ,
+diff --git a/core/java/android/hardware/camera2/legacy/LegacyRequestMapper.java b/core/java/android/hardware/camera2/legacy/LegacyRequestMapper.java
+index 6a49a76e8..0c6026903 100644
+--- a/core/java/android/hardware/camera2/legacy/LegacyRequestMapper.java
++++ b/core/java/android/hardware/camera2/legacy/LegacyRequestMapper.java
+@@ -676,6 +676,12 @@ public class LegacyRequestMapper {
+                 && "true".equals(params.get(KEY_HTC_VIDEO_60FPS_SUPPORTED));
+     }
+ 
++    /** Whether the parameters select the HTC 60 fps video mode. */
++    static boolean isHtcVideo60Active(Camera.Parameters params) {
++        return HTC_VIDEO_MODE_60FPS.equals(params.get(KEY_HTC_VIDEO_MODE))
++                && "true".equals(params.get(KEY_HTC_VIDEO_60FPS_SUPPORTED));
++    }
++
+     /**
+      * Enter or leave the HTC 60 fps video mode. The HAL echoes "video-mode"
+      * only while the mode is 2, so the key is written when entering the mode
+diff --git a/core/java/android/hardware/camera2/legacy/LegacyResultMapper.java b/core/java/android/hardware/camera2/legacy/LegacyResultMapper.java
+index 598f8dc68..a22d97148 100644
+--- a/core/java/android/hardware/camera2/legacy/LegacyResultMapper.java
++++ b/core/java/android/hardware/camera2/legacy/LegacyResultMapper.java
+@@ -27,9 +27,13 @@ import android.hardware.camera2.legacy.ParameterUtils.ZoomData;
+ import android.hardware.camera2.params.MeteringRectangle;
+ import android.hardware.camera2.utils.ListUtils;
+ import android.hardware.camera2.utils.ParamsUtils;
++import android.media.ExifInterface;
+ import android.util.Log;
++import android.util.Range;
+ import android.util.Size;
+ 
++import java.io.ByteArrayInputStream;
++import java.io.IOException;
+ import java.util.ArrayList;
+ import java.util.List;
+ 
+@@ -46,6 +50,66 @@ public class LegacyResultMapper {
+     private LegacyRequest mCachedRequest = null;
+     private CameraMetadataNative mCachedResult = null;
+ 
++    /**
++     * Sensor values recorded in the EXIF of one HAL1 JPEG.
++     *
++     * <p>HAL1 reports per-capture exposure time, sensitivity and flash firing
++     * only inside the encoded picture, so these keys appear on the result of
++     * the still request that produced it and on no preview result.</p>
++     */
++    static final class StillExif {
++        private final long mExposureTimeNs;
++        private final int mSensitivity;
++        private final int mFlash;
++
++        private StillExif(long exposureTimeNs, int sensitivity, int flash) {
++            mExposureTimeNs = exposureTimeNs;
++            mSensitivity = sensitivity;
++            mFlash = flash;
++        }
++
++        /**
++         * Reads ExposureTime, ISOSpeedRatings and Flash from a JPEG.
++         *
++         * @return the parsed values, or {@code null} when the payload carries
++         *         no readable EXIF
++         */
++        static StillExif parse(byte[] jpeg) {
++            if (jpeg == null) {
++                return null;
++            }
++            try {
++                ExifInterface exif = new ExifInterface(new ByteArrayInputStream(jpeg));
++                double seconds = exif.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, -1);
++                long exposureNs = seconds > 0 ? Math.round(seconds * 1e9) : -1;
++                int iso = exif.getAttributeInt(ExifInterface.TAG_ISO_SPEED_RATINGS, -1);
++                int flash = exif.getAttributeInt(ExifInterface.TAG_FLASH, -1);
++                return new StillExif(exposureNs, iso, flash);
++            } catch (IOException | RuntimeException e) {
++                Log.w(TAG, "No readable EXIF in still capture", e);
++                return null;
++            }
++        }
++
++        /**
++         * Sets sensor.exposureTime, sensor.sensitivity and, on a camera with a
++         * flash unit, flash.state from the EXIF values that are present.
++         */
++        void apply(CameraMetadataNative result, CameraCharacteristics characteristics) {
++            if (mExposureTimeNs > 0) {
++                result.set(SENSOR_EXPOSURE_TIME, mExposureTimeNs);
++            }
++            if (mSensitivity > 0) {
++                result.set(SENSOR_SENSITIVITY, mSensitivity);
++            }
++            // EXIF Flash bit 0 records whether the flash fired for this frame.
++            if (mFlash >= 0 && Boolean.TRUE.equals(
++                    characteristics.get(CameraCharacteristics.FLASH_INFO_AVAILABLE))) {
++                result.set(FLASH_STATE, (mFlash & 1) != 0 ? FLASH_STATE_FIRED : FLASH_STATE_READY);
++            }
++        }
++    }
++
+     /**
+      * Generate capture result metadata from the legacy camera request.
+      *
+@@ -333,6 +397,22 @@ public class LegacyResultMapper {
+             m.set(CONTROL_AE_STATE, CONTROL_AE_STATE_CONVERGED);
+         }
+ 
++        // control.aeTargetFpsRange, rounded as control.aeAvailableTargetFpsRanges is
++        {
++            Range<Integer> fpsRange;
++            if (LegacyRequestMapper.isHtcVideo60Active(p)) {
++                fpsRange = Range.create(LegacyRequestMapper.HTC_VIDEO_60FPS,
++                        LegacyRequestMapper.HTC_VIDEO_60FPS);
++            } else {
++                int[] fps = new int[2];
++                p.getPreviewFpsRange(fps);
++                fpsRange = Range.create(
++                        (int) Math.floor(fps[Camera.Parameters.PREVIEW_FPS_MIN_INDEX] / 1000.0),
++                        (int) Math.ceil(fps[Camera.Parameters.PREVIEW_FPS_MAX_INDEX] / 1000.0));
++            }
++            m.set(CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
++        }
++
+         // control.aeRegions
+         if (p.getMaxNumMeteringAreas() > 0) {
+             if (DEBUG) {
+diff --git a/core/java/android/hardware/camera2/legacy/RequestThreadManager.java b/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
+index 4ed3b2d87..2f7c9e04e 100644
+--- a/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
++++ b/core/java/android/hardware/camera2/legacy/RequestThreadManager.java
+@@ -246,6 +246,32 @@ public class RequestThreadManager {
+ 
+     private final ConditionVariable mReceivedJpeg = new ConditionVariable(false);
+ 
++    // The JPEG callback thread records the EXIF of the still it delivered; the
++    // request thread applies it to that request's result.
++    private final Object mStillExifLock = new Object();
++    private RequestHolder mStillExifHolder;
++    private LegacyResultMapper.StillExif mStillExif;
++
++    /**
++     * Applies the EXIF sensor values of the JPEG {@code holder} produced to its
++     * result. The values go onto the per-request copy, so the result mapper's
++     * cache never carries one still's exposure into a later request.
++     */
++    private void applyStillExif(RequestHolder holder, CameraMetadataNative result) {
++        LegacyResultMapper.StillExif exif;
++        synchronized (mStillExifLock) {
++            if (mStillExifHolder != holder) {
++                return;
++            }
++            exif = mStillExif;
++            mStillExifHolder = null;
++            mStillExif = null;
++        }
++        if (exif != null) {
++            exif.apply(result, mCharacteristics);
++        }
++    }
++
+     private final Camera.PictureCallback mJpegCallback = new Camera.PictureCallback() {
+         @Override
+         public void onPictureTaken(byte[] data, Camera camera) {
+@@ -257,6 +283,11 @@ public class RequestThreadManager {
+             }
+             RequestHolder holder = captureInfo.first;
+             long timestamp = captureInfo.second;
++            LegacyResultMapper.StillExif exif = LegacyResultMapper.StillExif.parse(data);
++            synchronized (mStillExifLock) {
++                mStillExifHolder = holder;
++                mStillExif = exif;
++            }
+             for (Surface s : holder.getHolderTargets()) {
+                 try {
+                     if (LegacyCameraDevice.containsSurfaceId(s, mJpegSurfaceIds)) {
+@@ -1187,6 +1218,7 @@ public class RequestThreadManager {
+                          * mapper with their own values.
+                          */
+ 
++                        applyStillExif(holder, result);
+                         // Update AF state
+                         mFocusStateMapper.mapResultTriggers(result);
+                         // Update face-related results
+-- 
+2.55.0
+

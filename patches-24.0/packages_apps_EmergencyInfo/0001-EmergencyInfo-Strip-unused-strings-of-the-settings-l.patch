@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 03:50:04 +0100
+Subject: [PATCH] EmergencyInfo: Strip unused strings of the settings library
+
+It carried about 930 strings of SettingsLib it never shows, in all
+languages. Let R8 remove unused resource table entries too. All languages
+stay for the strings the app uses. 12.1 -> 5.2 MB.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: If1bcb85f6f9cc6d964cd9968fa18bb7e75093100
+(cherry picked from commit b3e5b722ef16742025c74a3c787dceb9d147a150)
+---
+ Android.bp | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/Android.bp b/Android.bp
+index f4975f7..5c8ec8f 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -21,6 +21,7 @@ android_app {
+     platform_apis: true,
+     resource_dirs: [],
+     optimize: {
++        optimized_shrink_resources: true,
+         proguard_flags_files: ["proguard.flags"],
+     },
+     system_ext_specific: true,
+-- 
+2.55.0
+

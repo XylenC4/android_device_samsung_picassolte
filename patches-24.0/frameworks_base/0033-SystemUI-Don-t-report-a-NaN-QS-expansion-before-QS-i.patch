@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 03:00:37 +0100
+Subject: [PATCH 33/77] SystemUI: Don't report a NaN QS expansion before QS is
+ measured
+
+Early at boot on slow devices, QuickSettingsControllerImpl updates the
+expansion before QS has been measured: the min and max expansion heights
+are equal and computeExpansionFraction() returns 0 / 0 = NaN
+(NotificationShadeDepthController logs "Invalid qs expansion").
+
+Compose QS stores NaN as is (coerceIn keeps it), so isQsFullyCollapsed
+(qsExpansion <= 0) is false: QQS and the brightness slider were drawn over
+the lock screen, and the keyguard status bar was hidden, for several
+seconds after boot until a notification change updated the expansion.
+
+Return 0 (collapsed) while the fraction is undefined.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I8f19baaaa93a069aea311428ca71a68ff99206f8
+---
+ .../systemui/shade/QuickSettingsControllerImpl.java  | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/QuickSettingsControllerImpl.java b/packages/SystemUI/src/com/android/systemui/shade/QuickSettingsControllerImpl.java
+index aca00f244..fcced6f96 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/QuickSettingsControllerImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/shade/QuickSettingsControllerImpl.java
+@@ -1183,15 +1183,25 @@ public class QuickSettingsControllerImpl implements QuickSettingsController, Dum
+     }
+ 
+     /** Calculate fraction of current QS expansion state */
++    /**
++     * Computes how far QS is expanded, from its current expansion height.
++     *
++     * @return 0 when collapsed (QQS only) up to 1 when fully expanded; 0 while the QS heights
++     *         aren't known yet.
++     */
+     float computeExpansionFraction() {
+         if (mAnimatingHiddenFromCollapsed) {
+             // When hiding QS from collapsed state, the expansion can sometimes temporarily
+             // be larger than 0 because of the timing, leading to flickers.
+             return 0.0f;
+         }
+-        return Math.min(
++        final float fraction = Math.min(
+                 1f, (mExpansionHeight - mMinExpansionHeight) / (mMaxExpansionHeight
+                         - mMinExpansionHeight));
++        // Before QS is measured (early at boot on slow devices) the min and max heights are
++        // equal, which gives 0 / 0 = NaN. Compose QS treats NaN as "not collapsed" and drew QQS
++        // over the lock screen (hiding its status bar) until something updated the expansion.
++        return Float.isNaN(fraction) ? 0f : fraction;
+     }
+ 
+     void updateMinHeight() {
+-- 
+2.55.0
+

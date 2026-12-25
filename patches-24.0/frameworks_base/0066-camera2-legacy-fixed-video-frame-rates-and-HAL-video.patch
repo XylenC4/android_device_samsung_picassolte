@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 22:18:45 +0100
+Subject: [PATCH 66/77] camera2 legacy: fixed video frame rates and HAL video
+ sizes for camera2 apps
+
+Camera2 video apps (CameraX, Aperture) only offer fixed [N, N] AE target
+fps ranges and the recorder sizes listed in the stream configurations.
+On HAL1 cameras that list a single variable range this left them no
+video frame rate at all: Aperture refused video mode with "Video frame
+rate not supported with the requested video quality" (Galaxy Note 3:
+7-120 fps back, 7-30 fps front).
+
+- LegacyMetadataMapper: also advertise [15,15], [24,24] and [30,30]
+  when a HAL preview fps range covers them; never pick such an added
+  fixed range as a template default while a variable range exists (it
+  would win the max/min tiebreak and lock preview to N fps).
+- LegacyRequestMapper: pass a fixed range that lies inside a HAL range
+  through as preview-fps-range N000,N000 (the QCamera-based Samsung HAL
+  accepts these; checked for 15/24/30 on both Note 3 cameras).
+- LegacyMetadataMapper: add the HAL's video sizes up to the largest
+  preview size to the implementation-defined stream configurations.
+  The b/17589233 aspect-ratio work-around drops 16:9 sizes on 4:3
+  sensors, so the Note 3 main camera offered no 1080p video; a recorder
+  surface of a HAL video size is fed from the HAL video stream.
+
+Tested on hlte with Aperture: video mode opens, the back camera records
+1920x1080 and the front camera 1440x1080 at a steady 24 fps.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Id064c11fc6e398cddddfd47bb11099ddd2de4cc1
+(cherry picked from commit 013b226b12848d51ed976ad47786b7f58c89721a)
+---
+ .../camera2/legacy/LegacyMetadataMapper.java  | 78 ++++++++++++++++---
+ .../camera2/legacy/LegacyRequestMapper.java   | 32 ++++++++
+ 2 files changed, 99 insertions(+), 11 deletions(-)
+
+diff --git a/core/java/android/hardware/camera2/legacy/LegacyMetadataMapper.java b/core/java/android/hardware/camera2/legacy/LegacyMetadataMapper.java
+index 85d13e451..8e15138c6 100644
+--- a/core/java/android/hardware/camera2/legacy/LegacyMetadataMapper.java
++++ b/core/java/android/hardware/camera2/legacy/LegacyMetadataMapper.java
+@@ -329,8 +329,32 @@ public class LegacyMetadataMapper {
+             Collections.sort(previewSizes, Collections.reverseOrder(areaComparator));
+         }
+ 
++        /*
++         * The work-around above drops every preview size larger than the largest one with the
++         * JPEG aspect ratio, so 4:3 sensors lost 16:9 sizes such as 1920x1080 (Galaxy Note 3)
++         * and camera2 video apps lost 1080p. Add back the HAL's video sizes up to the largest
++         * preview size: RequestThreadManager feeds a recorder surface of a HAL video size from
++         * the HAL's own video stream, and other outputs are scaled from the preview by GL.
++         */
++        List<Camera.Size> implDefinedSizes = new ArrayList<>(previewSizes);
++        {
++            List<Camera.Size> videoSizes = p.getSupportedVideoSizes();
++            Camera.Size maxPreview = SizeAreaComparator.findLargestByArea(
++                    p.getSupportedPreviewSizes());
++            if (videoSizes != null && maxPreview != null) {
++                long maxPreviewArea = maxPreview.width * (long) maxPreview.height;
++                for (Camera.Size v : videoSizes) {
++                    if (v.width * (long) v.height <= maxPreviewArea
++                            && !implDefinedSizes.contains(v)) {
++                        implDefinedSizes.add(v);
++                    }
++                }
++                Collections.sort(implDefinedSizes,
++                        Collections.reverseOrder(new SizeAreaComparator()));
++            }
++        }
+         appendStreamConfig(availableStreamConfigs,
+-                HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED, previewSizes);
++                HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED, implDefinedSizes);
+         appendStreamConfig(availableStreamConfigs,
+                 ImageFormat.YUV_420_888, previewSizes);
+         for (int format : p.getSupportedPreviewFormats()) {
+@@ -426,23 +450,30 @@ public class LegacyMetadataMapper {
+             // LegacyRequestMapper passes a fixed [24,24] through to the HAL,
+             // which the camera wrapper pins while recording.
+             boolean htcFixed24 = LegacyRequestMapper.isHtcFixed24Supported(p);
+-            Range<Integer>[] ranges =
+-                    new Range[rangesSize + (htcVideo60 ? 1 : 0) + (htcFixed24 ? 1 : 0)];
+-            int i = 0;
++            List<Range<Integer>> ranges = new ArrayList<>();
+             for (int[] r : fpsRanges) {
+-                ranges[i++] = Range.create(
++                addRangeIfMissing(ranges, Range.create(
+                         (int) Math.floor(r[Camera.Parameters.PREVIEW_FPS_MIN_INDEX] / 1000.0),
+-                        (int) Math.ceil(r[Camera.Parameters.PREVIEW_FPS_MAX_INDEX] / 1000.0));
++                        (int) Math.ceil(r[Camera.Parameters.PREVIEW_FPS_MAX_INDEX] / 1000.0)));
+             }
+             if (htcFixed24) {
+-                ranges[i++] = Range.create(LegacyRequestMapper.HTC_FIXED_24FPS,
+-                        LegacyRequestMapper.HTC_FIXED_24FPS);
++                addRangeIfMissing(ranges, Range.create(LegacyRequestMapper.HTC_FIXED_24FPS,
++                        LegacyRequestMapper.HTC_FIXED_24FPS));
+             }
+             if (htcVideo60) {
+-                ranges[i++] = Range.create(LegacyRequestMapper.HTC_VIDEO_60FPS,
+-                        LegacyRequestMapper.HTC_VIDEO_60FPS);
++                addRangeIfMissing(ranges, Range.create(LegacyRequestMapper.HTC_VIDEO_60FPS,
++                        LegacyRequestMapper.HTC_VIDEO_60FPS));
++            }
++            // Camera2 video apps (CameraX, Aperture) only offer fixed [N, N] frame rates, but
++            // many HAL1 cameras list a single variable range (Galaxy Note 3: 7-120 fps back,
++            // 7-30 fps front), which left them no video frame rate at all. Advertise the
++            // standard rates that a HAL range covers; LegacyRequestMapper passes them through.
++            for (int fps : LegacyRequestMapper.STANDARD_FIXED_FPS) {
++                if (LegacyRequestMapper.isFixedFpsCovered(p, fps)) {
++                    addRangeIfMissing(ranges, Range.create(fps, fps));
++                }
+             }
+-            m.set(CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, ranges);
++            m.set(CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, ranges.toArray(new Range[0]));
+         }
+ 
+         /*
+@@ -1055,6 +1086,17 @@ public class LegacyMetadataMapper {
+         m.set(SYNC_MAX_LATENCY, SYNC_MAX_LATENCY_UNKNOWN);
+     }
+ 
++    /**
++     * Adds an fps range to a list unless an equal range is already in it.
++     * @param ranges list of AE target fps ranges being built.
++     * @param range range to add.
++     */
++    private static void addRangeIfMissing(List<Range<Integer>> ranges, Range<Integer> range) {
++        if (!ranges.contains(range)) {
++            ranges.add(range);
++        }
++    }
++
+     private static void appendStreamConfig(
+             ArrayList<StreamConfiguration> configs, int format, List<Camera.Size> sizes) {
+         for (Camera.Size size : sizes) {
+@@ -1399,12 +1441,26 @@ public class LegacyMetadataMapper {
+             // Pick FPS range with highest max value, tiebreak on higher min value.
+             // The HTC 60 fps video mode is a recording mode an app selects
+             // explicitly, never a template default.
++            // Fixed [N, N] ranges are video rates an app selects explicitly; while a variable
++            // range exists they are never the template default (they would win the tiebreak
++            // below and lock preview to N fps in low light).
++            boolean hasVariableRange = false;
++            for (Range<Integer> r : availableFpsRange) {
++                hasVariableRange |= r.getLower() < r.getUpper();
++            }
+             Range<Integer> bestRange = availableFpsRange[0];
+             for (Range<Integer> r : availableFpsRange) {
+                 if (r.getLower() == LegacyRequestMapper.HTC_VIDEO_60FPS
+                         && r.getUpper() == LegacyRequestMapper.HTC_VIDEO_60FPS) {
+                     continue;
+                 }
++                if (hasVariableRange && r.getLower().equals(r.getUpper())) {
++                    continue;
++                }
++                if (hasVariableRange && bestRange.getLower().equals(bestRange.getUpper())) {
++                    bestRange = r;
++                    continue;
++                }
+                 if (bestRange.getUpper() < r.getUpper()) {
+                     bestRange = r;
+                 } else if (bestRange.getUpper() == r.getUpper() &&
+diff --git a/core/java/android/hardware/camera2/legacy/LegacyRequestMapper.java b/core/java/android/hardware/camera2/legacy/LegacyRequestMapper.java
+index 03dc87f7a..f4627b322 100644
+--- a/core/java/android/hardware/camera2/legacy/LegacyRequestMapper.java
++++ b/core/java/android/hardware/camera2/legacy/LegacyRequestMapper.java
+@@ -69,6 +69,33 @@ public class LegacyRequestMapper {
+      */
+     static final int HTC_FIXED_24FPS = 24;
+ 
++    /**
++     * Fixed frame rates advertised as [N, N] AE target ranges whenever one of the HAL's preview
++     * fps ranges covers N (see LegacyMetadataMapper); requests for them pass through as
++     * preview-fps-range N000,N000, which QCamera-based HALs accept inside a listed range.
++     */
++    static final int[] STANDARD_FIXED_FPS = {15, 24, 30};
++
++    /**
++     * Whether a fixed frame rate lies inside one of the HAL's preview fps ranges.
++     * @param params Camera1 parameters.
++     * @param fps frame rate in frames per second.
++     * @return true if a supported preview fps range covers {@code fps}.
++     */
++    static boolean isFixedFpsCovered(Camera.Parameters params, int fps) {
++        List<int[]> ranges = params.getSupportedPreviewFpsRange();
++        if (ranges == null) {
++            return false;
++        }
++        for (int[] r : ranges) {
++            if (r[Camera.Parameters.PREVIEW_FPS_MIN_INDEX] <= fps * 1000
++                    && r[Camera.Parameters.PREVIEW_FPS_MAX_INDEX] >= fps * 1000) {
++                return true;
++            }
++        }
++        return false;
++    }
++
+     /**
+      * HTC HAL1 cameras record HDR video in hardware under the private
+      * "video-hdr" key: the Yushan II (ST ILP0100) companion ISP switches to its
+@@ -214,6 +241,11 @@ public class LegacyRequestMapper {
+                     && aeFpsRange.getUpper() == HTC_FIXED_24FPS && isHtcFixed24Supported(params)) {
+                 params.setPreviewFpsRange(legacyFps[Camera.Parameters.PREVIEW_FPS_MIN_INDEX],
+                         legacyFps[Camera.Parameters.PREVIEW_FPS_MAX_INDEX]);
++            } else if (aeFpsRange.getLower().equals(aeFpsRange.getUpper())
++                    && isFixedFpsCovered(params, aeFpsRange.getLower())) {
++                // A fixed rate inside a HAL range, as advertised by LegacyMetadataMapper
++                params.setPreviewFpsRange(legacyFps[Camera.Parameters.PREVIEW_FPS_MIN_INDEX],
++                        legacyFps[Camera.Parameters.PREVIEW_FPS_MAX_INDEX]);
+             } else {
+                 Log.w(TAG, "Unsupported FPS range set [" + legacyFps[0] + "," + legacyFps[1] + "]");
+             }
+-- 
+2.55.0
+

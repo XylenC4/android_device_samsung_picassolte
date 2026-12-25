@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:21:54 +0100
+Subject: [PATCH 11/12] GraphicBufferSource: Do not log a warning per frame
+
+A producer that attaches and detaches its own buffers causes this call for
+every frame, and it listed all the empty slots each time.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: I78a7b6ad712b15f16e1522b963627689df17525a
+---
+ .../flagged_files/DeprecatedGraphicBufferSource.inc | 13 +++----------
+ 1 file changed, 3 insertions(+), 10 deletions(-)
+
+diff --git a/media/module/bqhelper/flagged_files/DeprecatedGraphicBufferSource.inc b/media/module/bqhelper/flagged_files/DeprecatedGraphicBufferSource.inc
+index 8d4c8c513f..a9f7ec3671 100644
+--- a/media/module/bqhelper/flagged_files/DeprecatedGraphicBufferSource.inc
++++ b/media/module/bqhelper/flagged_files/DeprecatedGraphicBufferSource.inc
+@@ -1070,21 +1070,14 @@ void GraphicBufferSource::onBuffersReleased() {
+         ALOGV("onBuffersReleased: 0x%016" PRIx64, slotMask);
+     }
+ 
+-    AString unpopulated;
++    // The mask includes the slots that have no buffer at all. A producer that attaches
++    // and detaches its own buffers causes this call for every frame, so don't log them.
+     for (int i = 0; i < BufferQueue::NUM_BUFFER_SLOTS; i++) {
+         if ((slotMask & 0x01) != 0) {
+-            if (!discardBufferInSlot_l(i)) {
+-                if (!unpopulated.empty()) {
+-                    unpopulated.append(", ");
+-                }
+-                unpopulated.append(i);
+-            }
++            discardBufferInSlot_l(i);
+         }
+         slotMask >>= 1;
+     }
+-    if (!unpopulated.empty()) {
+-        ALOGW("released unpopulated slots: [%s]", unpopulated.c_str());
+-    }
+ }
+ 
+ bool GraphicBufferSource::discardBufferInSlot_l(GraphicBufferSource::slot_id i) {
+-- 
+2.55.0
+

@@ -1,0 +1,601 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Wunder Wungiel <dredlok706@proton.me>
+Date: Tue, 17 Nov 2026 21:55:17 +0100
+Subject: [PATCH 26/35] opengl: libGLESv2: Flatten do-while(false) blocks for
+ Adreno 3xx
+
+The Adreno 3xx shader compiler (libsc-a3xx.so) crashes in glLinkProgram()
+(SIGSEGV, fault addr 0x34) on loops whose breaks sit in nested if/else
+branches. SPIRV-Cross emits exactly that for structured selections:
+`do { if (a) { if (b) { ...; break; } else { ...; break; } } ... }
+while(false);`. Flutter's Impeller uses such shaders (e.g. the Android
+stretch overscroll effect), so Flutter apps crash on startup.
+
+Rewriting the loop as for/while(true) still crashes, and switch(0) makes
+the link fail. When every break of the wrapper is in tail position the
+wrapper is redundant, so remove it: shader_rewrite.cpp parses the
+statements and replaces `do`, `while (false);` and those breaks with
+spaces. Wrappers with a continue or a non-tail break, and sources that do
+not parse, are left untouched.
+
+glShaderSource() now detects driver quirks once per process (the existing
+essl3 rename plus this one, for GL_RENDERER "Adreno (TM) 3*") and joins
+the source pieces into one string when it rewrites.
+
+Test: LocalSend (Impeller GLES) on Adreno 330 starts, scrolls and
+overscrolls without crashing.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I6efca6e1e1b7807336521f01fe2b3566a96cda27
+---
+ opengl/libs/Android.bp               |  10 +-
+ opengl/libs/GLES2/gl2.cpp            | 112 ++++++----
+ opengl/libs/GLES2/shader_rewrite.cpp | 323 +++++++++++++++++++++++++++
+ opengl/libs/GLES2/shader_rewrite.h   |  37 +++
+ 4 files changed, 439 insertions(+), 43 deletions(-)
+ create mode 100644 opengl/libs/GLES2/shader_rewrite.cpp
+ create mode 100644 opengl/libs/GLES2/shader_rewrite.h
+
+diff --git a/opengl/libs/Android.bp b/opengl/libs/Android.bp
+index 0dd3ad1e00..89988b53d9 100644
+--- a/opengl/libs/Android.bp
++++ b/opengl/libs/Android.bp
+@@ -274,7 +274,10 @@ cc_library_shared {
+         // Don't export EGL/include from the LLNDK variant.
+         override_export_include_dirs: [],
+     },
+-    srcs: ["GLES2/gl2.cpp"],
++    srcs: [
++        "GLES2/gl2.cpp",
++        "GLES2/shader_rewrite.cpp",
++    ],
+     cflags: ["-DLOG_TAG=\"libGLESv2\""],
+ 
+     // Bug: http://b/133874658  Disable native_coverage as we investigate a
+@@ -294,6 +297,9 @@ cc_library_shared {
+         // Don't export EGL/include from the LLNDK variant.
+         override_export_include_dirs: [],
+     },
+-    srcs: ["GLES2/gl2.cpp"],
++    srcs: [
++        "GLES2/gl2.cpp",
++        "GLES2/shader_rewrite.cpp",
++    ],
+     cflags: ["-DLOG_TAG=\"libGLESv3\""],
+ }
+diff --git a/opengl/libs/GLES2/gl2.cpp b/opengl/libs/GLES2/gl2.cpp
+index 6ce6dd6d53..0e121212d4 100644
+--- a/opengl/libs/GLES2/gl2.cpp
++++ b/opengl/libs/GLES2/gl2.cpp
+@@ -22,12 +22,12 @@
+ #include <atomic>
+ #include <string>
+ #include <string_view>
+-#include <vector>
+ 
+ #include <log/log.h>
+ #include <cutils/properties.h>
+ 
+ #include "../hooks.h"
++#include "shader_rewrite.h"
+ #include "../egl_impl.h"
+ 
+ using namespace android;
+@@ -307,12 +307,21 @@ void glGetInteger64v(GLenum pname, GLint64 * data) {
+ }
+ 
+ /*
+- * glShaderSource() is wrapped for drivers that support external textures in
+- * GLSL ES 3.00 shaders but only advertise GL_OES_EGL_image_external, not
+- * GL_OES_EGL_image_external_essl3 (e.g. Adreno 3xx). Shaders that enable the
+- * essl3 extension fail to compile there, so its name is replaced with the base
+- * extension (padded with spaces to keep every string length unchanged). The
+- * rewrite only happens when the driver lacks essl3 but has the base extension.
++ * glShaderSource() is wrapped to work around shader compiler bugs of old drivers:
++ *
++ * - Drivers that support external textures in GLSL ES 3.00 shaders but only
++ *   advertise GL_OES_EGL_image_external, not GL_OES_EGL_image_external_essl3
++ *   (e.g. Adreno 3xx): shaders that enable the essl3 extension fail to compile,
++ *   so its name is replaced with the base extension (padded with spaces).
++ *
++ * - Adreno 3xx: glLinkProgram() crashes (SIGSEGV in libsc-a3xx.so) on loops
++ *   whose breaks sit in nested if/else branches, e.g. the
++ *   `do { if (a) { if (b) { ...; break; } else { ...; break; } } ... } while(false);`
++ *   blocks SPIRV-Cross emits for structured selections (Flutter/Impeller
++ *   shaders). When every break of such a block is in tail position the wrapper
++ *   is redundant and is removed (see shader_rewrite.cpp).
++ *
++ * Each rewrite only happens when the current driver needs it.
+  */
+ 
+ extern "C" {
+@@ -331,22 +340,34 @@ static bool hasGlExtension(const char* extensions, const char* name) {
+     return false;
+ }
+ 
+-static bool needsExternalEssl3Rewrite() {
+-    // 0 = not checked yet, 1 = rewrite, 2 = pass through. One driver per process.
+-    static std::atomic<int> state{0};
+-    int s = state.load(std::memory_order_relaxed);
+-    if (s == 0) {
++enum : int {
++    kQuirkUnknown = -1,
++    kQuirkExternalEssl3 = 1 << 0,
++    kQuirkFlattenDoWhile = 1 << 1,
++};
++
++static int shaderSourceQuirks() {
++    // One driver per process, so the result is computed once.
++    static std::atomic<int> state{kQuirkUnknown};
++    int q = state.load(std::memory_order_relaxed);
++    if (q == kQuirkUnknown) {
+         const char* ext = reinterpret_cast<const char*>(__glGetString(GL_EXTENSIONS));
+-        if (!ext) return false; // no current context; retry next time
+-        s = (!hasGlExtension(ext, "GL_OES_EGL_image_external_essl3") &&
+-             hasGlExtension(ext, "GL_OES_EGL_image_external")) ? 1 : 2;
+-        if (s == 1) {
++        const char* renderer = reinterpret_cast<const char*>(__glGetString(GL_RENDERER));
++        if (!ext || !renderer) return 0; // no current context; retry next time
++        q = 0;
++        if (!hasGlExtension(ext, "GL_OES_EGL_image_external_essl3") &&
++            hasGlExtension(ext, "GL_OES_EGL_image_external")) {
++            q |= kQuirkExternalEssl3;
+             ALOGI("glShaderSource: driver lacks GL_OES_EGL_image_external_essl3, "
+                   "rewriting it to GL_OES_EGL_image_external");
+         }
+-        state.store(s, std::memory_order_relaxed);
++        if (strncmp(renderer, "Adreno (TM) 3", strlen("Adreno (TM) 3")) == 0) {
++            q |= kQuirkFlattenDoWhile;
++            ALOGI("glShaderSource: %s, flattening do-while(false) blocks", renderer);
++        }
++        state.store(q, std::memory_order_relaxed);
+     }
+-    return s == 1;
++    return q;
+ }
+ 
+ void glShaderSource(GLuint shader, GLsizei count, const GLchar *const *string,
+@@ -359,36 +380,45 @@ void glShaderSource(GLuint shader, GLsizei count, const GLchar *const *string,
+         return __glShaderSource(shader, count, string, length);
+     }
+ 
+-    auto pieceLen = [&](GLsizei i) -> size_t {
+-        return (length && length[i] >= 0) ? static_cast<size_t>(length[i])
+-                                          : (string[i] ? strlen(string[i]) : 0);
++    auto piece = [&](GLsizei i) -> std::string_view {
++        if (!string[i]) return {};
++        return std::string_view(string[i], (length && length[i] >= 0)
++                                                   ? static_cast<size_t>(length[i])
++                                                   : strlen(string[i]));
+     };
+ 
+-    bool found = false;
+-    for (GLsizei i = 0; i < count && !found; i++) {
+-        if (string[i]) {
+-            found = std::string_view(string[i], pieceLen(i)).find(kEssl3) !=
+-                    std::string_view::npos;
+-        }
++    bool hasEssl3 = false, hasFalse = false;
++    for (GLsizei i = 0; i < count; i++) {
++        const std::string_view p = piece(i);
++        hasEssl3 = hasEssl3 || p.find(kEssl3) != std::string_view::npos;
++        hasFalse = hasFalse || p.find("false") != std::string_view::npos;
++    }
++    if (!hasEssl3 && !hasFalse) {
++        return __glShaderSource(shader, count, string, length);
+     }
+-    if (!found || !needsExternalEssl3Rewrite()) {
++    const int quirks = shaderSourceQuirks();
++    const bool essl3 = hasEssl3 && (quirks & kQuirkExternalEssl3);
++    const bool flatten = hasFalse && (quirks & kQuirkFlattenDoWhile);
++    if (!essl3 && !flatten) {
+         return __glShaderSource(shader, count, string, length);
+     }
+ 
+-    std::vector<std::string> copies(count);
+-    std::vector<const GLchar*> ptrs(count);
++    // The driver concatenates the pieces anyway; join them so that rewrites can
++    // see whole statements.
++    std::string src;
+     for (GLsizei i = 0; i < count; i++) {
+-        if (!string[i]) {
+-            ptrs[i] = nullptr;
+-            continue;
+-        }
+-        std::string& s = copies[i];
+-        s.assign(string[i], pieceLen(i));
+-        for (size_t pos = 0; (pos = s.find(kEssl3, pos)) != std::string::npos; pos += kEssl3Len) {
+-            s.replace(pos + kBaseLen, kEssl3Len - kBaseLen, kEssl3Len - kBaseLen, ' ');
++        src.append(piece(i));
++    }
++    if (essl3) {
++        for (size_t pos = 0; (pos = src.find(kEssl3, pos)) != std::string::npos;
++             pos += kEssl3Len) {
++            src.replace(pos + kBaseLen, kEssl3Len - kBaseLen, kEssl3Len - kBaseLen, ' ');
+         }
+-        ptrs[i] = s.c_str();
+     }
+-    // Lengths are unchanged, so the caller's length array stays valid.
+-    __glShaderSource(shader, count, ptrs.data(), length);
++    if (flatten) {
++        android::gles::flattenTrivialDoWhile(src);
++    }
++    const GLchar* ptr = src.c_str();
++    const GLint len = static_cast<GLint>(src.size());
++    __glShaderSource(shader, 1, &ptr, &len);
+ }
+diff --git a/opengl/libs/GLES2/shader_rewrite.cpp b/opengl/libs/GLES2/shader_rewrite.cpp
+new file mode 100644
+index 0000000000..5d74c81fcc
+--- /dev/null
++++ b/opengl/libs/GLES2/shader_rewrite.cpp
+@@ -0,0 +1,323 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#include "shader_rewrite.h"
++
++#include <ctype.h>
++
++#include <string_view>
++#include <vector>
++
++namespace android {
++namespace gles {
++
++namespace {
++
++struct Token {
++    std::string_view text;
++    size_t begin;
++    size_t end;
++};
++
++std::vector<Token> tokenize(const std::string& src) {
++    std::vector<Token> out;
++    const size_t n = src.size();
++    size_t i = 0;
++    while (i < n) {
++        const char c = src[i];
++        if (isspace(static_cast<unsigned char>(c))) {
++            i++;
++        } else if (c == '/' && i + 1 < n && src[i + 1] == '/') {
++            while (i < n && src[i] != '\n') i++;
++        } else if (c == '/' && i + 1 < n && src[i + 1] == '*') {
++            size_t e = src.find("*/", i + 2);
++            i = (e == std::string::npos) ? n : e + 2;
++        } else if (c == '#') {
++            // Preprocessor directive, up to the end of the (possibly continued) line.
++            while (i < n && src[i] != '\n') {
++                if (src[i] == '\\' && i + 1 < n && src[i + 1] == '\n') i++;
++                i++;
++            }
++        } else if (isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.') {
++            size_t s = i;
++            while (i < n &&
++                   (isalnum(static_cast<unsigned char>(src[i])) || src[i] == '_' || src[i] == '.')) {
++                i++;
++            }
++            out.push_back({std::string_view(src).substr(s, i - s), s, i});
++        } else {
++            out.push_back({std::string_view(src).substr(i, 1), i, i + 1});
++            i++;
++        }
++    }
++    return out;
++}
++
++enum class Kind { Simple, Block, If, Loop, Do, Break, Continue };
++
++struct Node {
++    Kind kind;
++    size_t first; // first token
++    size_t last;  // one past the last token
++    int a = -1;   // If: then-branch; Loop/Do: body
++    int b = -1;   // If: else-branch
++    std::vector<int> kids; // Block
++    size_t whileTok = 0;   // Do: index of the `while` token
++    bool falseCond = false; // Do: condition is literally `false`
++};
++
++class Parser {
++public:
++    Parser(const std::vector<Token>& toks, std::vector<Node>& nodes) : t(toks), nodes(nodes) {}
++
++    // Parses one statement at token i; returns the node index or -1 on error.
++    int statement(int depth) {
++        if (depth > kMaxDepth || i >= t.size()) return -1;
++        const size_t start = i;
++        const std::string_view v = t[i].text;
++        if (v == "{") {
++            i++;
++            std::vector<int> kids;
++            while (i < t.size() && t[i].text != "}") {
++                int k = statement(depth + 1);
++                if (k < 0) return -1;
++                kids.push_back(k);
++            }
++            if (!eat("}")) return -1;
++            int n = add(Kind::Block, start);
++            nodes[n].kids = std::move(kids);
++            return n;
++        }
++        if (v == "if") {
++            i++;
++            if (!parens()) return -1;
++            int a = statement(depth + 1);
++            if (a < 0) return -1;
++            int b = -1;
++            if (i < t.size() && t[i].text == "else") {
++                i++;
++                b = statement(depth + 1);
++                if (b < 0) return -1;
++            }
++            int n = add(Kind::If, start);
++            nodes[n].a = a;
++            nodes[n].b = b;
++            return n;
++        }
++        if (v == "for" || v == "while" || v == "switch") {
++            i++;
++            if (!parens()) return -1;
++            int body = statement(depth + 1);
++            if (body < 0) return -1;
++            int n = add(Kind::Loop, start);
++            nodes[n].a = body;
++            return n;
++        }
++        if (v == "do") {
++            i++;
++            int body = statement(depth + 1);
++            if (body < 0) return -1;
++            const size_t w = i;
++            if (!eat("while")) return -1;
++            const size_t c0 = i;
++            if (!parens()) return -1;
++            const bool isFalse = (i - c0 == 3) && t[c0 + 1].text == "false";
++            if (!eat(";")) return -1;
++            int n = add(Kind::Do, start);
++            nodes[n].a = body;
++            nodes[n].whileTok = w;
++            nodes[n].falseCond = isFalse;
++            return n;
++        }
++        if (v == "break" || v == "continue") {
++            i++;
++            if (!eat(";")) return -1;
++            return add(v == "break" ? Kind::Break : Kind::Continue, start);
++        }
++        // Anything else (declarations, expressions, return, continue, discard,
++        // case labels) runs to the next ';' outside parentheses/brackets.
++        int d = 0;
++        while (i < t.size()) {
++            const std::string_view x = t[i++].text;
++            if (x == "(" || x == "[") {
++                d++;
++            } else if (x == ")" || x == "]") {
++                d--;
++            } else if (x == ";" && d == 0) {
++                return add(Kind::Simple, start);
++            } else if ((x == "{" || x == "}") && d == 0) {
++                return -1;
++            }
++        }
++        return -1;
++    }
++
++    size_t i = 0;
++
++private:
++    static constexpr int kMaxDepth = 128;
++
++    int add(Kind k, size_t start) {
++        Node n;
++        n.kind = k;
++        n.first = start;
++        n.last = i;
++        nodes.push_back(std::move(n));
++        return static_cast<int>(nodes.size() - 1);
++    }
++    bool eat(std::string_view v) {
++        if (i >= t.size() || t[i].text != v) return false;
++        i++;
++        return true;
++    }
++    bool parens() {
++        if (!eat("(")) return false;
++        int d = 1;
++        while (d > 0 && i < t.size()) {
++            const std::string_view x = t[i++].text;
++            if (x == "(") d++;
++            if (x == ")") d--;
++        }
++        return d == 0;
++    }
++
++    const std::vector<Token>& t;
++    std::vector<Node>& nodes;
++};
++
++// Does node contain a break or continue that targets the innermost enclosing do?
++bool hasBreak(const std::vector<Node>& nodes, int idx) {
++    const Node& n = nodes[idx];
++    switch (n.kind) {
++        case Kind::Break:
++        case Kind::Continue:
++            return true;
++        case Kind::If:
++            return hasBreak(nodes, n.a) || (n.b >= 0 && hasBreak(nodes, n.b));
++        case Kind::Block:
++            for (int k : n.kids) {
++                if (hasBreak(nodes, k)) return true;
++            }
++            return false;
++        default: // breaks inside nested loops/switches target those
++            return false;
++    }
++}
++
++// True if every break inside node that targets the enclosing do is in tail
++// position and there is no continue targeting it; those breaks are appended to
++// `breaks`.
++bool tailBreaks(const std::vector<Node>& nodes, int idx, std::vector<int>& breaks) {
++    const Node& n = nodes[idx];
++    switch (n.kind) {
++        case Kind::Break:
++            breaks.push_back(idx);
++            return true;
++        case Kind::If:
++            return tailBreaks(nodes, n.a, breaks) && (n.b < 0 || tailBreaks(nodes, n.b, breaks));
++        case Kind::Block: {
++            // Trailing breaks are all dead or tail; the statement before them is
++            // the tail statement; everything earlier must not break.
++            int last = static_cast<int>(n.kids.size()) - 1;
++            while (last >= 0 && nodes[n.kids[last]].kind == Kind::Break) last--;
++            for (int j = 0; j < static_cast<int>(n.kids.size()); j++) {
++                const int k = n.kids[j];
++                if (j < last) {
++                    if (hasBreak(nodes, k)) return false;
++                } else if (j == last) {
++                    if (!tailBreaks(nodes, k, breaks)) return false;
++                } else {
++                    breaks.push_back(k);
++                }
++            }
++            return true;
++        }
++        default:
++            return !hasBreak(nodes, idx);
++    }
++}
++
++struct Hit {
++    int doNode;
++    std::vector<int> breaks;
++};
++
++void collect(const std::vector<Node>& nodes, int idx, std::vector<Hit>& hits) {
++    const Node& n = nodes[idx];
++    switch (n.kind) {
++        case Kind::Do:
++            if (n.falseCond && nodes[n.a].kind == Kind::Block) {
++                Hit h{idx, {}};
++                if (tailBreaks(nodes, n.a, h.breaks)) hits.push_back(std::move(h));
++            }
++            collect(nodes, n.a, hits);
++            break;
++        case Kind::Loop:
++            collect(nodes, n.a, hits);
++            break;
++        case Kind::If:
++            collect(nodes, n.a, hits);
++            if (n.b >= 0) collect(nodes, n.b, hits);
++            break;
++        case Kind::Block:
++            for (int k : n.kids) collect(nodes, k, hits);
++            break;
++        default:
++            break;
++    }
++}
++
++} // namespace
++
++size_t flattenTrivialDoWhile(std::string& src) {
++    const std::vector<Token> t = tokenize(src);
++    std::vector<Node> nodes;
++    std::vector<Hit> hits;
++
++    // Parse every function body: a top-level '{' that follows ')'.
++    int depth = 0;
++    for (size_t i = 0; i < t.size();) {
++        const std::string_view v = t[i].text;
++        if (v == "{" && depth == 0 && i > 0 && t[i - 1].text == ")") {
++            Parser p(t, nodes);
++            p.i = i;
++            int body = p.statement(0);
++            if (body < 0) return 0; // unexpected syntax: leave the source alone
++            collect(nodes, body, hits);
++            i = p.i;
++            continue;
++        }
++        if (v == "{") depth++;
++        if (v == "}") depth--;
++        i++;
++    }
++
++    auto blank = [&](size_t firstTok, size_t lastTok) {
++        for (size_t j = t[firstTok].begin; j < t[lastTok - 1].end; j++) {
++            if (src[j] != '\n') src[j] = ' ';
++        }
++    };
++    for (const Hit& h : hits) {
++        const Node& d = nodes[h.doNode];
++        blank(d.first, d.first + 1);  // do
++        blank(d.whileTok, d.last);    // while (false);
++        for (int b : h.breaks) blank(nodes[b].first, nodes[b].last);
++    }
++    return hits.size();
++}
++
++} // namespace gles
++} // namespace android
+diff --git a/opengl/libs/GLES2/shader_rewrite.h b/opengl/libs/GLES2/shader_rewrite.h
+new file mode 100644
+index 0000000000..f05f5989a1
+--- /dev/null
++++ b/opengl/libs/GLES2/shader_rewrite.h
+@@ -0,0 +1,37 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#pragma once
++
++#include <string>
++
++namespace android {
++namespace gles {
++
++/*
++ * Removes `do { ... } while (false);` wrappers (as emitted by SPIRV-Cross for
++ * structured selections) when every break that targets the wrapper is in tail
++ * position, i.e. nothing but further such breaks can run after it. Then the
++ * wrapper and those breaks are redundant and are replaced with spaces, so all
++ * offsets in the source stay unchanged.
++ *
++ * Returns the number of wrappers removed. Sources that do not parse are left
++ * untouched.
++ */
++size_t flattenTrivialDoWhile(std::string& src);
++
++} // namespace gles
++} // namespace android
+-- 
+2.55.0
+

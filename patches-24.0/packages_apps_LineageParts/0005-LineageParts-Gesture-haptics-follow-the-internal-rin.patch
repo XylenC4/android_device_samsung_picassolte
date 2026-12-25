@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 07:16:28 +0100
+Subject: [PATCH 5/6] LineageParts: Gesture haptics follow the internal ringer
+ mode
+
+With Do Not Disturb on, AudioManager.getRingerMode() (the external mode)
+reads silent although the ringer was not silenced, so screen-off and
+S Pen gestures gave no haptic feedback at all while every other haptic
+still worked. Check the internal ringer mode, the one the vibrator
+service goes by.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ie1bca61897817f73fc546955fbfaf65da19fffaa
+---
+ .../lineageos/lineageparts/gestures/KeyHandler.java    | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/src/org/lineageos/lineageparts/gestures/KeyHandler.java b/src/org/lineageos/lineageparts/gestures/KeyHandler.java
+index 39fd445..b82be7d 100644
+--- a/src/org/lineageos/lineageparts/gestures/KeyHandler.java
++++ b/src/org/lineageos/lineageparts/gestures/KeyHandler.java
+@@ -379,12 +379,20 @@ public class KeyHandler implements DeviceKeyHandler {
+         }
+     }
+ 
++    /**
++     * Vibrates briefly to confirm a gesture, unless gesture haptic feedback is turned off or the
++     * ringer is silent.
++     *
++     * Uses the internal ringer mode, the one the vibrator service itself goes by: with Do Not
++     * Disturb on, the external mode reads silent although the ringer was not silenced, and
++     * gestures then gave no feedback at all.
++     */
+     private void doHapticFeedback() {
+         if (mVibrator == null || !mVibrator.hasVibrator()) {
+             return;
+         }
+ 
+-        if (mAudioManager.getRingerMode() != AudioManager.RINGER_MODE_SILENT) {
++        if (mAudioManager.getRingerModeInternal() != AudioManager.RINGER_MODE_SILENT) {
+             final boolean enabled = LineageSettings.System.getInt(mContext.getContentResolver(),
+                     LineageSettings.System.TOUCHSCREEN_GESTURE_HAPTIC_FEEDBACK, 1) != 0;
+             if (enabled) {
+-- 
+2.55.0
+

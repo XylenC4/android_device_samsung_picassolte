@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 03:49:33 +0100
+Subject: [PATCH] FlipFlap: Strip unused strings of the settings library
+
+It carried about 1000 strings of SettingsLib it never shows, in all
+languages. Let R8 remove unused resource table entries too, and don't
+keep the R classes, which kept all of them. All languages stay for the
+strings the app uses. 13.3 -> 6.5 MB.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: I4ca787e846f5f2e6058fba937b5392b94df19a0e
+(cherry picked from commit d676500700b050362a4d321c7e5272489181a8fb)
+---
+ Android.bp     | 1 +
+ proguard.flags | 3 ++-
+ 2 files changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/Android.bp b/Android.bp
+index 203890a..f25cb1c 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -31,6 +31,7 @@ android_app {
+     privapp_allowlist: "org.lineageos.flipflap.xml",
+ 
+     optimize: {
++        optimized_shrink_resources: true,
+         proguard_flags_files: ["proguard.flags"],
+     },
+ }
+diff --git a/proguard.flags b/proguard.flags
+index 147395b..ffa0ce6 100644
+--- a/proguard.flags
++++ b/proguard.flags
+@@ -1,4 +1,5 @@
+--keep class org.lineageos.flipflap.* {
++# Not the resource id classes: keeping them keeps every string of every library.
++-keep class !**.R,!**.R$*,org.lineageos.flipflap.* {
+   *;
+ }
+ 
+-- 
+2.55.0
+

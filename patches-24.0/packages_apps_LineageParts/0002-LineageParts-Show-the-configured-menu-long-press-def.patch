@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 01:24:03 +0100
+Subject: [PATCH 2/6] LineageParts: Show the configured menu long-press default
+
+ButtonSettings showed "Recent apps" (or nothing with an assist key) as the
+menu long-press default, while PhoneWindowManager uses
+config_longPressOnMenuBehavior. Use the same resource, with the same
+fallback to search when it is "nothing" and there is no assist key.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I9e940c9dd20fa4834acd1efd96f15bdac878d2a7
+---
+ src/org/lineageos/lineageparts/input/ButtonSettings.java | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/org/lineageos/lineageparts/input/ButtonSettings.java b/src/org/lineageos/lineageparts/input/ButtonSettings.java
+index 47b6daf..5ebe253 100644
+--- a/src/org/lineageos/lineageparts/input/ButtonSettings.java
++++ b/src/org/lineageos/lineageparts/input/ButtonSettings.java
+@@ -318,9 +318,15 @@ public class ButtonSettings extends SettingsPreferenceFragment
+                     LineageSettings.System.KEY_MENU_ACTION, Action.MENU);
+             mMenuPressAction = initList(KEY_MENU_PRESS, pressAction);
+ 
++            // Show the same default PhoneWindowManager uses (config_longPressOnMenuBehavior).
++            Action defaultMenuLongPressAction = Action.fromIntSafe(res.getInteger(
++                    org.lineageos.platform.internal.R.integer.config_longPressOnMenuBehavior));
++            if (defaultMenuLongPressAction == Action.NOTHING && !hasAssistKey) {
++                defaultMenuLongPressAction = Action.SEARCH;
++            }
+             Action longPressAction = Action.fromSettings(resolver,
+                         LineageSettings.System.KEY_MENU_LONG_PRESS_ACTION,
+-                        hasAssistKey ? Action.NOTHING : Action.APP_SWITCH);
++                        defaultMenuLongPressAction);
+             mMenuLongPressAction = initList(KEY_MENU_LONG_PRESS, longPressAction);
+ 
+         }
+-- 
+2.55.0
+

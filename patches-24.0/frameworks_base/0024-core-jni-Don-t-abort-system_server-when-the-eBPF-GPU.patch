@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 03:52:20 +0100
+Subject: [PATCH 24/77] core: jni: Don't abort system_server when the eBPF GPU
+ memory map is missing
+
+libmeminfo reads GPU memory through bpf::BpfMapRO, whose constructor
+aborts the process when the pinned map cannot be opened. bpfloader cannot
+load gpuMem.bpf on kernels without the gpu_mem_total tracepoint (3.4 with
+backported eBPF), so the map never exists there and any `dumpsys meminfo`
+(Debug.getGpuTotalUsageKb) killed system_server, restarting the framework.
+
+Check that the map exists before reading it, in getGpuTotalUsageKb and in
+KernelAllocationStats.getGpuAllocations; report unknown / no allocations
+otherwise, as on devices without GPU memory accounting.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I3572940a67f0c520e1bee7c4d95d04445afdc49c
+---
+ core/jni/android_os_Debug.cpp                        | 12 +++++++++++-
+ ...com_android_internal_os_KernelAllocationStats.cpp |  8 +++++++-
+ 2 files changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/core/jni/android_os_Debug.cpp b/core/jni/android_os_Debug.cpp
+index 20dc06c99..0817912b3 100644
+--- a/core/jni/android_os_Debug.cpp
++++ b/core/jni/android_os_Debug.cpp
+@@ -776,11 +776,21 @@ static jlong android_os_Debug_getDmabufMappedSizeKb(JNIEnv* env, jobject clazz)
+     return dmabufPss;
+ }
+ 
++/**
++ * @brief  Is the eBPF GPU memory map there? libmeminfo's BpfMapRO aborts the whole process when the
++ *         map cannot be opened, and bpfloader cannot create it on kernels without the
++ *         gpu_mem_total tracepoint (e.g. 3.4 with backported eBPF), so check before reading it.
++ * @return true if the pinned map exists and is readable.
++ */
++static bool gpuMemMapAvailable() {
++    return access("/sys/fs/bpf/map_gpuMem_gpu_mem_total_map", R_OK) == 0;
++}
++
+ static jlong android_os_Debug_getGpuTotalUsageKb(JNIEnv* env, jobject clazz) {
+     jlong sizeKb = -1;
+     uint64_t size;
+ 
+-    if (meminfo::ReadGpuTotalUsageKb(&size)) {
++    if (gpuMemMapAvailable() && meminfo::ReadGpuTotalUsageKb(&size)) {
+         sizeKb = size;
+     }
+ 
+diff --git a/core/jni/com_android_internal_os_KernelAllocationStats.cpp b/core/jni/com_android_internal_os_KernelAllocationStats.cpp
+index f1d486a21..0a5b570a2 100644
+--- a/core/jni/com_android_internal_os_KernelAllocationStats.cpp
++++ b/core/jni/com_android_internal_os_KernelAllocationStats.cpp
+@@ -22,6 +22,7 @@
+ #include <jni.h>
+ #include <meminfo/sysmeminfo.h>
+ #include <procinfo/process.h>
++#include <unistd.h>
+ 
+ #include "core_jni_helpers.h"
+ 
+@@ -187,7 +188,12 @@ static jint KernelAllocationStats_getDmabufSizeForProcessKb(JNIEnv* /* env */, j
+ 
+ static jobject KernelAllocationStats_getGpuAllocations(JNIEnv *env) {
+     std::unordered_map<uint32_t, uint64_t> out;
+-    meminfo::ReadPerProcessGpuMem(&out);
++    // libmeminfo's BpfMapRO aborts the process when the eBPF GPU memory map is missing, which it is
++    // on kernels without the gpu_mem_total tracepoint (e.g. 3.4 with backported eBPF): only read
++    // it when it exists, otherwise report no allocations.
++    if (access("/sys/fs/bpf/map_gpuMem_gpu_mem_total_map", R_OK) == 0) {
++        meminfo::ReadPerProcessGpuMem(&out);
++    }
+     jobjectArray result = env->NewObjectArray(out.size(), gProcessGpuMemClazz, nullptr);
+     if (result == NULL) {
+         jniThrowRuntimeException(env, "Cannot create result array");
+-- 
+2.55.0
+

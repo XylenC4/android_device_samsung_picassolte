@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: html6405 <peter.schelchshorn@mhs-solutions.at>
+Date: Thu, 12 Nov 2026 21:26:31 +0100
+Subject: [PATCH 22/35] SurfaceFlinger: align test helpers with current
+ composer APIs
+
+Forward the virtual-display HWC allocation policy through the test wrapper and implement the layer-class method in the mock composer. These interface updates allow the SurfaceFlinger unit tests to build again.
+
+Change-Id: If7e1eaa63176c3768f682d1ded48989f03228409
+---
+ .../surfaceflinger/tests/unittests/TestableSurfaceFlinger.h | 6 ++++--
+ .../tests/unittests/mock/DisplayHardware/MockComposer.h     | 1 +
+ 2 files changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/services/surfaceflinger/tests/unittests/TestableSurfaceFlinger.h b/services/surfaceflinger/tests/unittests/TestableSurfaceFlinger.h
+index d84271630c..b3d2c7523b 100644
+--- a/services/surfaceflinger/tests/unittests/TestableSurfaceFlinger.h
++++ b/services/surfaceflinger/tests/unittests/TestableSurfaceFlinger.h
+@@ -385,9 +385,11 @@ public:
+ 
+     auto acquireVirtualDisplay(ui::Size resolution, ui::PixelFormat format,
+                                const std::string& uniqueId,
+-                               compositionengine::DisplayCreationArgsBuilder& builder) {
++                               compositionengine::DisplayCreationArgsBuilder& builder,
++                               bool canAllocateHwcDisplayIdForVDS = true) {
+         ftl::FakeGuard guard(mFlinger->mStateLock);
+-        return mFlinger->acquireVirtualDisplay(resolution, format, uniqueId, builder);
++        return mFlinger->acquireVirtualDisplay(resolution, format, uniqueId, builder,
++                                              canAllocateHwcDisplayIdForVDS);
+     }
+ 
+     auto destroyVirtualDisplay(const sp<IBinder>& displayToken) {
+diff --git a/services/surfaceflinger/tests/unittests/mock/DisplayHardware/MockComposer.h b/services/surfaceflinger/tests/unittests/mock/DisplayHardware/MockComposer.h
+index daf932cff8..0656e289f2 100644
+--- a/services/surfaceflinger/tests/unittests/mock/DisplayHardware/MockComposer.h
++++ b/services/surfaceflinger/tests/unittests/mock/DisplayHardware/MockComposer.h
+@@ -104,6 +104,7 @@ public:
+                 (Display, nsecs_t, int32_t, uint32_t*, uint32_t*, int*, uint32_t*));
+     MOCK_METHOD4(setCursorPosition, Error(Display, Layer, int32_t, int32_t));
+     MOCK_METHOD5(setLayerBuffer, Error(Display, Layer, uint32_t, const sp<GraphicBuffer>&, int));
++    MOCK_METHOD3(setLayerClass, Error(Display, Layer, uint32_t));
+     MOCK_METHOD4(setLayerBufferSlotsToClear,
+                  Error(Display, Layer, const std::vector<uint32_t>&, uint32_t));
+     MOCK_METHOD3(setLayerSurfaceDamage,
+-- 
+2.55.0
+

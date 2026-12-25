@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 23:38:19 +0100
+Subject: [PATCH 01/77] KeyGestureController: let PhoneWindowManager handle
+ KEYCODE_MENU
+
+interceptShortcutsBeforeKeyCapture() returned early for KEYCODE_MENU,
+so PhoneWindowManager.interceptKeyBeforeDispatching() never saw it and
+the hardware menu key press/long-press actions (KEY_MENU_ACTION,
+KEY_MENU_LONG_PRESS_ACTION) were saved but ignored. Fall through to
+the window manager callback like any other key.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ifb2f6b2ceb862e75bb7f4dc17c869bb64abdc5ea
+---
+ .../java/com/android/server/input/KeyGestureController.java  | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/services/core/java/com/android/server/input/KeyGestureController.java b/services/core/java/com/android/server/input/KeyGestureController.java
+index e195f1c2f..200f486b3 100644
+--- a/services/core/java/com/android/server/input/KeyGestureController.java
++++ b/services/core/java/com/android/server/input/KeyGestureController.java
+@@ -914,9 +914,12 @@ final class KeyGestureController {
+                 }
+                 break;
+             case KeyEvent.KEYCODE_ASSIST:
+-            case KeyEvent.KEYCODE_MENU:
+                 // Let policy handle it in PhoneWindowManager.interceptKeyBeforeQueueing
+                 return false;
++            case KeyEvent.KEYCODE_MENU:
++                // Lineage: hardware menu key press/long-press actions are handled in
++                // PhoneWindowManager.interceptKeyBeforeDispatching.
++                break;
+             case KeyEvent.KEYCODE_VOICE_ASSIST:
+                 Slog.wtf(TAG, "KEYCODE_VOICE_ASSIST should be handled in"
+                         + " interceptKeyBeforeQueueing");
+-- 
+2.55.0
+

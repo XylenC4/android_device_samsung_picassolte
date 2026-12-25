@@ -1,0 +1,2609 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 12:54:48 +0100
+Subject: [PATCH 34/35] opengl: Convert ASTC textures to ETC2 for GPUs that
+ can't read them
+
+The Adreno 330 has no decoder for ASTC, but some games have no other
+textures. Asphalt 8 (9.3.0i) doesn't even complain: it uploads zeros when
+GL_KHR_texture_compression_astc_ldr is missing, so everything except its
+menus is black.
+
+Add the extension and its 28 formats to what libEGL reports, and convert the
+images to ETC2 (RGBA8 with EAC alpha) while they are uploaded:
+
+- astc_decoder decodes all 14 block sizes of the LDR profile with NEON. The
+  result is the same as Mesa's decoder for random and real blocks, 7 times
+  faster.
+- etc2_encoder is made for speed: individual, differential and planar mode.
+- astc_emulation stands in for the six upload functions, with up to 4
+  threads: a 1024x1024 image takes 13 ms on a Snapdragon 800. It handles
+  buffer objects, cube maps, arrays, and parts of textures, also where ASTC
+  blocks end within an ETC2 block.
+
+Qualcomm's driver refuses parts that end at only one edge of a level whose
+size isn't a multiple of 4, although OpenGL ES allows them: the last column
+and row are uploaded up to the corner.
+
+Only for apps, and only if the device sets debug.gles.astc_emulation. The
+Play Store and browsers are left out: they choose between formats, and ETC2
+is better for them.
+
+Test: all formats, levels, ways to upload and errors, ES 2 and 3, 4 threads:
+the same texels for whole and partial uploads, at least 40 dB. Asphalt 8:
+menus and races look right, 90 MB of graphics memory.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Change-Id: I15c03c9adedd864f7f79e48d93e8261f77a4677f
+(cherry picked from commit df4e8f18f220c42e44d588265b7fd12568af106b)
+---
+ opengl/libs/Android.bp                   |   6 +
+ opengl/libs/EGL/egl.cpp                  |  13 +
+ opengl/libs/EGL/egl_object.cpp           |  49 ++
+ opengl/libs/EGL/egl_object.h             |   1 +
+ opengl/libs/EGL/egl_platform_entries.cpp |  16 +
+ opengl/libs/GLES2/astc_decoder.cpp       | 766 +++++++++++++++++++++++
+ opengl/libs/GLES2/astc_decoder.h         | 113 ++++
+ opengl/libs/GLES2/astc_emulation.cpp     | 731 +++++++++++++++++++++
+ opengl/libs/GLES2/astc_emulation.h       |  68 ++
+ opengl/libs/GLES2/etc2_encoder.cpp       | 400 ++++++++++++
+ opengl/libs/GLES2/etc2_encoder.h         |  37 ++
+ opengl/libs/GLES2/gl2.cpp                | 144 +++++
+ opengl/libs/GLES2/gl2_api.in             |  12 +-
+ opengl/libs/GLES2/gl2ext_api.in          |   4 +-
+ opengl/libs/egl_impl.h                   |   2 +
+ 15 files changed, 2354 insertions(+), 8 deletions(-)
+ create mode 100644 opengl/libs/GLES2/astc_decoder.cpp
+ create mode 100644 opengl/libs/GLES2/astc_decoder.h
+ create mode 100644 opengl/libs/GLES2/astc_emulation.cpp
+ create mode 100644 opengl/libs/GLES2/astc_emulation.h
+ create mode 100644 opengl/libs/GLES2/etc2_encoder.cpp
+ create mode 100644 opengl/libs/GLES2/etc2_encoder.h
+
+diff --git a/opengl/libs/Android.bp b/opengl/libs/Android.bp
+index 89988b53d9..b509af3d76 100644
+--- a/opengl/libs/Android.bp
++++ b/opengl/libs/Android.bp
+@@ -275,6 +275,9 @@ cc_library_shared {
+         override_export_include_dirs: [],
+     },
+     srcs: [
++        "GLES2/astc_decoder.cpp",
++        "GLES2/astc_emulation.cpp",
++        "GLES2/etc2_encoder.cpp",
+         "GLES2/gl2.cpp",
+         "GLES2/shader_rewrite.cpp",
+     ],
+@@ -298,6 +301,9 @@ cc_library_shared {
+         override_export_include_dirs: [],
+     },
+     srcs: [
++        "GLES2/astc_decoder.cpp",
++        "GLES2/astc_emulation.cpp",
++        "GLES2/etc2_encoder.cpp",
+         "GLES2/gl2.cpp",
+         "GLES2/shader_rewrite.cpp",
+     ],
+diff --git a/opengl/libs/EGL/egl.cpp b/opengl/libs/EGL/egl.cpp
+index e5b9e14bd5..eab969c94f 100644
+--- a/opengl/libs/EGL/egl.cpp
++++ b/opengl/libs/EGL/egl.cpp
+@@ -115,6 +115,19 @@ GLint egl_get_num_extensions_for_current_context() {
+     return (GLint)c->tokenized_gl_extensions.size();
+ }
+ 
++/**
++ * @brief  Whether the current context's extensions contain GL_KHR_texture_compression_astc_ldr although
++ *         the driver doesn't have it (see egl_context_t::onMakeCurrent())
++ * @return true if so; libGLESv2 has to convert such textures then
++ */
++bool egl_offers_astc_to_current_context() {
++    EGLContext context = egl_tls_t::getContext();
++    if (context == EGL_NO_CONTEXT) return false;
++
++    const egl_context_t* const c = get_context(context);
++    return c != nullptr && c->offers_astc;
++}
++
+ egl_connection_t* egl_get_connection() {
+     return &gEGLImpl;
+ }
+diff --git a/opengl/libs/EGL/egl_object.cpp b/opengl/libs/EGL/egl_object.cpp
+index 33a77c4470..1a7db3290a 100644
+--- a/opengl/libs/EGL/egl_object.cpp
++++ b/opengl/libs/EGL/egl_object.cpp
+@@ -16,6 +16,13 @@
+ 
+ #include "egl_object.h"
+ 
++#include <GLES2/gl2ext.h>
++#include <cutils/properties.h>
++#include <fcntl.h>
++#include <private/android_filesystem_config.h>
++#include <string.h>
++#include <unistd.h>
++
+ #include <sstream>
+ 
+ namespace android {
+@@ -305,6 +312,36 @@ void egl_context_t::onLooseCurrent() {
+     draw = nullptr;
+ }
+ 
++/**
++ * @brief  Whether this app shall be able to use ASTC textures if the GPU can't read them. libGLESv2
++ *         then converts them to ETC2, see GLES2/astc_emulation.h.
++ * @return true for apps, if the device has set debug.gles.astc_emulation. Those that choose between
++ *         formats themselves are left out, because the ones that the GPU can read are better for
++ *         them: the Play Store, which delivers the textures that fit the device, and browsers.
++ */
++static bool wantsAstcEmulation() {
++#if defined(__ARM_NEON) // the converter is written for it
++    static constexpr const char* kChoosers[] = {"com.android.vending", "com.android.chrome",
++                                                "org.chromium.", "org.mozilla."};
++    if (getuid() % AID_USER_OFFSET < AID_APP_START ||
++        !property_get_bool("debug.gles.astc_emulation", false)) {
++        return false;
++    }
++    char name[128] = {};
++    const int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
++    if (fd >= 0) {
++        if (read(fd, name, sizeof(name) - 1) < 0) name[0] = 0;
++        close(fd);
++    }
++    for (const char* chooser : kChoosers) {
++        if (!strncmp(name, chooser, strlen(chooser))) return false;
++    }
++    return true;
++#else
++    return false;
++#endif
++}
++
+ void egl_context_t::onMakeCurrent(EGLSurface draw, EGLSurface read) {
+     this->read = read;
+     this->draw = draw;
+@@ -339,6 +376,18 @@ void egl_context_t::onMakeCurrent(EGLSurface draw, EGLSurface read) {
+         if (*f != gl_noop) *f = gl_noop;
+     }
+ 
++    static constexpr char kAstc[] = "GL_KHR_texture_compression_astc_ldr";
++    if (version == egl_connection_t::GLESv2_INDEX && gl_extensions.find(kAstc) == std::string::npos) {
++        // ETC2 textures, which ASTC ones are converted to, are a part of OpenGL ES 3.0.
++        const char* name = (const char*)gEGLImpl.hooks[version]->gl.glGetString(GL_VERSION);
++        static const bool wanted = wantsAstcEmulation();
++        if (wanted && name && !strncmp(name, "OpenGL ES 3", strlen("OpenGL ES 3"))) {
++            if (gl_extensions.back() != ' ') gl_extensions += ' ';
++            gl_extensions += kAstc;
++            offers_astc = true;
++        }
++    }
++
+     // tokenize the supported extensions for the glGetStringi() wrapper
+     std::stringstream ss;
+     std::string str;
+diff --git a/opengl/libs/EGL/egl_object.h b/opengl/libs/EGL/egl_object.h
+index e593b1cf5b..8db48a30d9 100644
+--- a/opengl/libs/EGL/egl_object.h
++++ b/opengl/libs/EGL/egl_object.h
+@@ -204,6 +204,7 @@ public:
+     EGLSurface draw;
+     egl_connection_t const* cnx;
+     int version;
++    bool offers_astc = false; // the wrapper does, not the driver
+     std::string gl_extensions;
+     std::vector<std::string> tokenized_gl_extensions;
+ };
+diff --git a/opengl/libs/EGL/egl_platform_entries.cpp b/opengl/libs/EGL/egl_platform_entries.cpp
+index 65a28f9a72..2c49be5193 100644
+--- a/opengl/libs/EGL/egl_platform_entries.cpp
++++ b/opengl/libs/EGL/egl_platform_entries.cpp
+@@ -2541,6 +2541,22 @@ void glGetIntegervImpl(GLenum pname, GLint* data) {
+ 
+     gl_hooks_t::gl_t const* const _c = &getGlThreadSpecific()->gl;
+     if (_c) _c->glGetIntegerv(pname, data);
++
++    // The formats that the wrapper adds together with GL_KHR_texture_compression_astc_ldr
++    if ((pname == GL_NUM_COMPRESSED_TEXTURE_FORMATS || pname == GL_COMPRESSED_TEXTURE_FORMATS) && _c &&
++        egl_offers_astc_to_current_context()) {
++        static constexpr GLint kSizes = 14;
++        if (pname == GL_NUM_COMPRESSED_TEXTURE_FORMATS) {
++            *data += 2 * kSizes;
++            return;
++        }
++        GLint count = 0;
++        _c->glGetIntegerv(GL_NUM_COMPRESSED_TEXTURE_FORMATS, &count);
++        for (GLint i = 0; i < kSizes; i++) {
++            data[count + i] = GL_COMPRESSED_RGBA_ASTC_4x4_KHR + i;
++            data[count + kSizes + i] = GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR + i;
++        }
++    }
+ }
+ 
+ void glGetInteger64vImpl(GLenum pname, GLint64* data) {
+diff --git a/opengl/libs/GLES2/astc_decoder.cpp b/opengl/libs/GLES2/astc_decoder.cpp
+new file mode 100644
+index 0000000000..256c46635c
+--- /dev/null
++++ b/opengl/libs/GLES2/astc_decoder.cpp
+@@ -0,0 +1,766 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++// The names and numbers follow the ASTC chapter of the Khronos Data Format Specification.
++
++#include "astc_decoder.h"
++
++#if defined(__ARM_NEON)
++
++#include <arm_neon.h>
++#include <string.h>
++
++#include <algorithm>
++#include <mutex>
++
++namespace android {
++namespace gles {
++
++// ---------------------------------------------------------------- value ranges and their tables
++
++namespace {
++
++// A range of stored integers: value = (trit or quint) * 2^bits + bits.
++struct Range {
++    uint8_t trits, quints; // 1 if the range uses them
++    uint8_t bits;
++};
++
++constexpr int kWeightRanges = 12;
++constexpr Range kWeightRange[kWeightRanges] = {
++        {0, 0, 1}, {1, 0, 0}, {0, 0, 2}, {0, 1, 0}, {1, 0, 1}, {0, 0, 3}, // 2, 3, 4, 5, 6, 8 values
++        {0, 1, 1}, {1, 0, 2}, {0, 0, 4}, {0, 1, 2}, {1, 0, 3}, {0, 0, 5}, // 10, 12, 16, 20, 24, 32
++};
++
++constexpr int kColorRanges = 17;
++constexpr Range kColorRange[kColorRanges] = {
++        {1, 0, 1}, {0, 0, 3}, {0, 1, 1}, {1, 0, 2}, {0, 0, 4},
++        {0, 1, 2}, // 6, 8, 10, 12, 16, 20 values
++        {1, 0, 3}, {0, 0, 5}, {0, 1, 3}, {1, 0, 4}, {0, 0, 6},
++        {0, 1, 4},                                             // 24, 32, 40, 48, 64, 80
++        {1, 0, 5}, {0, 0, 7}, {0, 1, 5}, {1, 0, 6}, {0, 0, 8}, // 96, 128, 160, 192, 256
++};
++
++/**
++ * @brief  Size of a sequence of integers
++ * @param  r  their range
++ * @param  n  number of integers
++ * @return size in bits
++ */
++constexpr int sequenceBits(const Range& r, int n) {
++    return (n * 8 * r.trits + 4) / 5 + (n * 7 * r.quints + 2) / 3 + n * r.bits;
++}
++
++} // namespace
++
++struct AstcTables {
++    uint8_t weight[kWeightRanges][32]; // stored value -> 0..64
++    uint8_t color[kColorRanges][256];  // stored value -> 0..255
++    uint16_t trits[256];               // 8 bits -> five trits, 2 bits each
++    uint16_t quints[128];              // 7 bits -> three quints, 3 bits each
++    // Range of the colour values by half their number and the space there is; 255 = invalid.
++    uint8_t colorRange[10][128];
++
++    AstcTables();
++};
++
++namespace {
++
++/**
++ * @brief  Repeats a bit pattern until the result is filled
++ * @param  v     pattern
++ * @param  bits  its size
++ * @param  to    size of the result in bits
++ * @return the result
++ */
++constexpr unsigned replicate(unsigned v, int bits, int to) {
++    unsigned r = 0;
++    for (int shift = to - bits; shift > -bits; shift -= bits)
++        r |= shift >= 0 ? v << shift : v >> -shift;
++    return r;
++}
++
++} // namespace
++
++/** @brief Fills the tables. */
++AstcTables::AstcTables() {
++    for (int i = 0; i < kWeightRanges; i++) {
++        const Range& r = kWeightRange[i];
++        for (int v = 0; v < 32; v++) {
++            const unsigned low = v & ((1 << r.bits) - 1), d = v >> r.bits, b = low >> 1;
++            unsigned w;
++            if (!r.trits && !r.quints) {
++                w = replicate(low, r.bits, 6);
++            } else if (!r.bits) {
++                w = d * (r.trits ? 32 : 16);
++                if (w > 32) w--; // undone below
++            } else {
++                static constexpr uint8_t kTritC[4] = {0, 50, 23, 11}, kQuintC[3] = {0, 28, 13};
++                const unsigned a = v & 1 ? 0x7f : 0;
++                unsigned m = 0;
++                if (r.trits && r.bits == 2) m = b * 0x45;   // b000b0b
++                if (r.trits && r.bits == 3) m = b << 5 | b; // cb000cb
++                if (r.quints && r.bits == 2) m = b * 0x42;  // b0000b0
++                unsigned t = d * (r.trits ? kTritC[r.bits] : kQuintC[r.bits]) + m;
++                t ^= a;
++                w = (a & 0x20) | (t >> 2);
++            }
++            weight[i][v] = w > 32 ? w + 1 : w;
++        }
++    }
++    for (int i = 0; i < kColorRanges; i++) {
++        const Range& r = kColorRange[i];
++        for (int v = 0; v < 256; v++) {
++            const unsigned low = v & ((1 << r.bits) - 1), d = v >> r.bits, b = low >> 1;
++            if (!r.trits && !r.quints) {
++                color[i][v] = replicate(low, r.bits, 8);
++                continue;
++            }
++            static constexpr uint8_t kTritC[7] = {0, 204, 93, 44, 22, 11, 5},
++                                     kQuintC[6] = {0, 113, 54, 26, 13, 6};
++            const unsigned a = v & 1 ? 0x1ff : 0;
++            unsigned m = 0;
++            if (r.trits) {
++                switch (r.bits) {
++                    case 2:
++                        m = b * 0x116;
++                        break; // b000b0bb0
++                    case 3:
++                        m = b << 7 | b << 2 | b;
++                        break; // cb000cbcb
++                    case 4:
++                        m = b << 6 | b;
++                        break; // dcb000dcb
++                    case 5:
++                        m = b << 5 | b >> 2;
++                        break; // edcb000ed
++                    case 6:
++                        m = b << 4 | b >> 4;
++                        break; // fedcb000f
++                }
++            } else {
++                switch (r.bits) {
++                    case 2:
++                        m = b * 0x10c;
++                        break; // b0000bb00
++                    case 3:
++                        m = b << 7 | b << 1 | b >> 1;
++                        break; // cb0000cbc
++                    case 4:
++                        m = b << 6 | b >> 1;
++                        break; // dcb0000dc
++                    case 5:
++                        m = b << 5 | b >> 3;
++                        break; // edcb0000e
++                }
++            }
++            unsigned t = d * (r.trits ? kTritC[r.bits] : kQuintC[r.bits]) + m;
++            t ^= a;
++            color[i][v] = (a & 0x80) | (t >> 2);
++        }
++    }
++    for (unsigned t = 0; t < 256; t++) {
++        unsigned c, t0, t1, t2, t3, t4;
++        if ((t >> 2 & 7) == 7) {
++            c = (t >> 5 & 7) << 2 | (t & 3);
++            t4 = t3 = 2;
++        } else {
++            c = t & 31;
++            if ((t >> 5 & 3) == 3) {
++                t4 = 2;
++                t3 = t >> 7;
++            } else {
++                t4 = t >> 7;
++                t3 = t >> 5 & 3;
++            }
++        }
++        if ((c & 3) == 3) {
++            t2 = 2;
++            t1 = c >> 4;
++            t0 = (c >> 3 & 1) << 1 | (c >> 2 & ~(c >> 3) & 1);
++        } else if ((c >> 2 & 3) == 3) {
++            t2 = t1 = 2;
++            t0 = c & 3;
++        } else {
++            t2 = c >> 4;
++            t1 = c >> 2 & 3;
++            t0 = (c >> 1 & 1) << 1 | (c & ~(c >> 1) & 1);
++        }
++        trits[t] = t0 | t1 << 2 | t2 << 4 | t3 << 6 | t4 << 8;
++    }
++    for (unsigned q = 0; q < 128; q++) {
++        unsigned c, q0, q1, q2;
++        if ((q >> 1 & 3) == 3 && !(q >> 5 & 3)) {
++            q2 = (q & 1) << 2 | (q >> 4 & ~q & 1) << 1 | (q >> 3 & ~q & 1);
++            q1 = q0 = 4;
++        } else {
++            if ((q >> 1 & 3) == 3) {
++                q2 = 4;
++                c = (q >> 3 & 3) << 3 | (~(q >> 5) & 3) << 1 | (q & 1);
++            } else {
++                q2 = q >> 5 & 3;
++                c = q & 31;
++            }
++            if ((c & 7) == 5) {
++                q1 = 4;
++                q0 = c >> 3;
++            } else {
++                q1 = c >> 3;
++                q0 = c & 7;
++            }
++        }
++        quints[q] = q0 | q1 << 3 | q2 << 6;
++    }
++    memset(colorRange, 255, sizeof(colorRange));
++    for (int pairs = 1; pairs <= 9; pairs++) {
++        for (int space = 0; space < 128; space++) {
++            if (space < (13 * pairs * 2 + 4) / 5) continue;
++            for (int i = 0; i < kColorRanges; i++) {
++                if (sequenceBits(kColorRange[i], pairs * 2) <= space) colorRange[pairs][space] = i;
++            }
++        }
++    }
++}
++
++namespace {
++
++/** @brief The common tables. @return them, filled */
++const AstcTables& tables() {
++    static const AstcTables t;
++    return t;
++}
++
++// ------------------------------------------------------------------------------ reading blocks
++
++/**
++ * @brief  Reads bits
++ * @param  p    data, with at least 4 readable bytes behind the last bit
++ * @param  pos  number of the first bit
++ * @return that bit and the following ones; the lowest 25 are right
++ */
++inline uint32_t bitsAt(const uint8_t* p, unsigned pos) {
++    uint32_t v;
++    memcpy(&v, p + (pos >> 3), 4);
++    return v >> (pos & 7);
++}
++
++/**
++ * @brief  Reads a sequence of integers and translates them
++ * @param  p      data, see bitsAt()
++ * @param  pos    number of the first bit
++ * @param  n      number of integers
++ * @param  r      their range
++ * @param  table  translation of a stored value
++ * @param  t      common tables
++ * @param  out    receives the results; up to 4 more bytes may be written
++ * @return nothing
++ */
++inline void readSequence(const uint8_t* p, unsigned pos, int n, const Range& r,
++                         const uint8_t* table, const AstcTables& t, uint8_t* out) {
++    const unsigned b = r.bits, mask = (1u << b) - 1;
++    if (r.trits) {
++        for (; n >= 5; n -= 5, out += 5) {
++            const uint32_t v = bitsAt(p, pos);
++            pos += 3 * b + 5;
++            const uint32_t w = bitsAt(p, pos);
++            pos += 2 * b + 3;
++            const unsigned packed = (v >> b & 3) | (v >> (2 * b + 2) & 3) << 2 |
++                    (v >> (3 * b + 4) & 1) << 4 | (w >> b & 3) << 5 | (w >> (2 * b + 2) & 1) << 7;
++            const unsigned d = t.trits[packed];
++            out[0] = table[(d & 3) << b | (v & mask)];
++            out[1] = table[(d >> 2 & 3) << b | (v >> (b + 2) & mask)];
++            out[2] = table[(d >> 4 & 3) << b | (v >> (2 * b + 4) & mask)];
++            out[3] = table[(d >> 6 & 3) << b | (w & mask)];
++            out[4] = table[(d >> 8) << b | (w >> (b + 2) & mask)];
++        }
++        if (n > 0) { // an incomplete group: the missing bits count as 0
++            static constexpr uint8_t kSize[5] = {2, 2, 1, 2, 1}, kShift[5] = {0, 2, 4, 5, 7};
++            unsigned packed = 0, low[5];
++            for (int i = 0; i < n; i++) {
++                const uint32_t v = bitsAt(p, pos);
++                low[i] = v & mask;
++                packed |= (v >> b & ((1 << kSize[i]) - 1)) << kShift[i];
++                pos += b + kSize[i];
++            }
++            const unsigned d = t.trits[packed];
++            for (int i = 0; i < n; i++) out[i] = table[(d >> (2 * i) & 3) << b | low[i]];
++        }
++    } else if (r.quints) {
++        for (; n >= 3; n -= 3, out += 3) {
++            const uint32_t v = bitsAt(p, pos);
++            pos += 3 * b + 7;
++            const unsigned packed =
++                    (v >> b & 7) | (v >> (2 * b + 3) & 3) << 3 | (v >> (3 * b + 5) & 3) << 5;
++            const unsigned d = t.quints[packed];
++            out[0] = table[(d & 7) << b | (v & mask)];
++            out[1] = table[(d >> 3 & 7) << b | (v >> (b + 3) & mask)];
++            out[2] = table[(d >> 6) << b | (v >> (2 * b + 5) & mask)];
++        }
++        if (n > 0) {
++            static constexpr uint8_t kSize[3] = {3, 2, 2}, kShift[3] = {0, 3, 5};
++            unsigned packed = 0, low[3];
++            for (int i = 0; i < n; i++) {
++                const uint32_t v = bitsAt(p, pos);
++                low[i] = v & mask;
++                packed |= (v >> b & ((1 << kSize[i]) - 1)) << kShift[i];
++                pos += b + kSize[i];
++            }
++            const unsigned d = t.quints[packed];
++            for (int i = 0; i < n; i++) out[i] = table[(d >> (3 * i) & 7) << b | low[i]];
++        }
++    } else {
++        for (; n > 0; n -= 3, out += 3) {
++            const uint32_t v = bitsAt(p, pos);
++            pos += 3 * b;
++            out[0] = table[v & mask];
++            out[1] = table[v >> b & mask];
++            out[2] = table[v >> (2 * b) & mask];
++        }
++    }
++}
++
++// ------------------------------------------------------------------------------------- colours
++
++// The two colours of each partition: [end][channel][partition], padded for table lookups.
++struct Endpoints {
++    uint8_t v[2][4][8];
++
++    /** @brief Stores a colour. @param e end @param p partition @param r,g,b,a channels @return
++     * nothing */
++    void set(int e, int p, int r, int g, int b, int a) {
++        v[e][0][p] = r;
++        v[e][1][p] = g;
++        v[e][2][p] = b;
++        v[e][3][p] = a;
++    }
++    /** @brief Stores a colour, limited to 0..255. @param as set() @return nothing */
++    void setClamped(int e, int p, int r, int g, int b, int a) {
++        auto c = [](int x) { return x < 0 ? 0 : x > 255 ? 255 : x; };
++        set(e, p, c(r), c(g), c(b), c(a));
++    }
++};
++
++/** @brief "bit_transfer_signed" of the specification. @param a becomes the offset @param b the base
++ * @return nothing */
++inline void bitTransferSigned(int& a, int& b) {
++    b = b >> 1 | (a & 0x80);
++    a = a >> 1 & 0x3f;
++    if (a & 0x20) a -= 0x40;
++}
++
++/**
++ * @brief  Computes the two colours of a partition
++ * @param  mode  colour endpoint mode
++ * @param  v     its values, 0..255
++ * @param  p     partition
++ * @param  e     receives the colours
++ * @return nothing. HDR modes give magenta.
++ */
++void decodeEndpoints(int mode, const uint8_t* v, int p, Endpoints& e) {
++    int v0 = v[0], v1 = v[1], v2 = v[2], v3 = v[3], v4 = v[4], v5 = v[5], v6 = v[6], v7 = v[7];
++    switch (mode) {
++        case 0: // luminance
++            e.set(0, p, v0, v0, v0, 255);
++            e.set(1, p, v1, v1, v1, 255);
++            break;
++        case 1: { // luminance, base and offset
++            const int l0 = v0 >> 2 | (v1 & 0xc0), l1 = std::min(l0 + (v1 & 0x3f), 255);
++            e.set(0, p, l0, l0, l0, 255);
++            e.set(1, p, l1, l1, l1, 255);
++            break;
++        }
++        case 4: // luminance and alpha
++            e.set(0, p, v0, v0, v0, v2);
++            e.set(1, p, v1, v1, v1, v3);
++            break;
++        case 5: // luminance and alpha, base and offset
++            bitTransferSigned(v1, v0);
++            bitTransferSigned(v3, v2);
++            e.set(0, p, v0, v0, v0, v2);
++            e.setClamped(1, p, v0 + v1, v0 + v1, v0 + v1, v2 + v3);
++            break;
++        case 6: // RGB, base and scale
++            e.set(0, p, v0 * v3 >> 8, v1 * v3 >> 8, v2 * v3 >> 8, 255);
++            e.set(1, p, v0, v1, v2, 255);
++            break;
++        case 10: // RGB, base and scale, and two alphas
++            e.set(0, p, v0 * v3 >> 8, v1 * v3 >> 8, v2 * v3 >> 8, v4);
++            e.set(1, p, v0, v1, v2, v5);
++            break;
++        case 8: // RGB
++            v6 = v7 = 255;
++            [[fallthrough]];
++        case 12: // RGBA
++            if (v1 + v3 + v5 >= v0 + v2 + v4) {
++                e.set(0, p, v0, v2, v4, v6);
++                e.set(1, p, v1, v3, v5, v7);
++            } else {
++                e.set(0, p, (v1 + v5) >> 1, (v3 + v5) >> 1, v5, v7);
++                e.set(1, p, (v0 + v4) >> 1, (v2 + v4) >> 1, v4, v6);
++            }
++            break;
++        case 9:  // RGB, base and offset
++        case 13: // RGBA, base and offset
++            bitTransferSigned(v1, v0);
++            bitTransferSigned(v3, v2);
++            bitTransferSigned(v5, v4);
++            if (mode == 13) {
++                bitTransferSigned(v7, v6);
++            } else {
++                v6 = 255;
++                v7 = 0;
++            }
++            if (v1 + v3 + v5 >= 0) {
++                e.set(0, p, v0, v2, v4, v6);
++                e.setClamped(1, p, v0 + v1, v2 + v3, v4 + v5, v6 + v7);
++            } else {
++                e.setClamped(0, p, (v0 + v1 + v4 + v5) >> 1, (v2 + v3 + v4 + v5) >> 1, v4 + v5,
++                             v6 + v7);
++                e.set(1, p, (v0 + v4) >> 1, (v2 + v4) >> 1, v4, v6);
++            }
++            break;
++        default:
++            e.set(0, p, 255, 0, 255, 255);
++            e.set(1, p, 255, 0, 255, 255);
++            break;
++    }
++}
++
++// ---------------------------------------------------------------------------------- partitions
++
++// Decides which partition a texel belongs to: four planes over the block, the highest one wins.
++struct Partitions {
++    uint8_t dx[4], dy[4], start[4];
++
++    /**
++     * @brief  Prepares a pattern
++     * @param  seed   partition index of the block
++     * @param  count  number of partitions, 2 to 4
++     * @param  small  whether the block has less than 31 texels
++     */
++    Partitions(unsigned seed, int count, bool small) {
++        seed += (count - 1) * 1024;
++        uint32_t p = seed;
++        p ^= p >> 15;
++        p -= p << 17;
++        p += p << 7;
++        p += p << 4;
++        p ^= p >> 5;
++        p += p << 16;
++        p ^= p >> 7;
++        p ^= p >> 3;
++        p ^= p << 6;
++        p ^= p >> 17;
++        int sh1 = seed & 2 ? 4 : 5, sh2 = count == 3 ? 6 : 5;
++        if (!(seed & 1)) std::swap(sh1, sh2);
++        for (int i = 0; i < 4; i++) {
++            const unsigned x = p >> (8 * i) & 15, y = p >> (8 * i + 4) & 15;
++            dx[i] = x * x >> sh1;
++            dy[i] = y * y >> sh2;
++            if (small) {
++                dx[i] *= 2;
++                dy[i] *= 2;
++            }
++            start[i] = p >> (14 - 4 * i);
++        }
++        used = count;
++    }
++
++    /**
++     * @brief  The partitions of eight texels
++     * @param  x  first texel's column
++     * @param  y  row
++     * @return partition numbers
++     */
++    uint8x8_t at(int x, int y) const {
++        static constexpr uint8_t kStep[8] = {0, 1, 2, 3, 4, 5, 6, 7};
++        const uint8x8_t step = vadd_u8(vld1_u8(kStep), vdup_n_u8(x)), mask = vdup_n_u8(63);
++        auto plane = [&](int i) {
++            return vand_u8(vmla_u8(vdup_n_u8(start[i] + dy[i] * y), step, vdup_n_u8(dx[i])), mask);
++        };
++        const uint8x8_t a = plane(0), b = plane(1);
++        const uint8x8_t c = used > 2 ? plane(2) : vdup_n_u8(0),
++                        d = used > 3 ? plane(3) : vdup_n_u8(0);
++        // the first of the highest planes
++        const uint8x8_t cd = vmax_u8(c, d), bcd = vmax_u8(b, cd);
++        const uint8x8_t last = vbsl_u8(vcge_u8(c, d), vdup_n_u8(2), vdup_n_u8(3));
++        const uint8x8_t rest = vbsl_u8(vcge_u8(b, cd), vdup_n_u8(1), last);
++        return vbic_u8(rest, vcge_u8(a, bcd));
++    }
++
++    int used;
++};
++
++/**
++ * @brief  Mixes a channel of eight texels
++ * @param  a,b   the two ends
++ * @param  w     weights 0..64 of b
++ * @param  srgb  rounding of sRGB formats
++ * @return the values
++ */
++inline uint8x8_t mix(uint8x8_t a, uint8x8_t b, uint8x8_t w, bool srgb) {
++    const uint16x8_t s = vmlal_u8(vmull_u8(a, vsub_u8(vdup_n_u8(64), w)), b, w);
++    if (srgb) return vrshrn_n_u16(s, 6);
++    // (257 * s + 32) >> 14: the ends are extended to 16 bits, the upper 8 of the result are kept
++    return vshrn_n_u16(vaddq_u16(s, vshrq_n_u16(vaddq_u16(s, vdupq_n_u16(32)), 8)), 6);
++}
++
++} // namespace
++
++// ------------------------------------------------------------------------------------- decoder
++
++AstcDecoder::AstcDecoder(int blockWidth, int blockHeight, bool srgb)
++      : mTables(tables()),
++        mBlockWidth(blockWidth),
++        mBlockHeight(blockHeight),
++        mChunks((blockWidth + 7) / 8),
++        mSrgb(srgb) {
++    for (int i = 0; i < 2048; i++) {
++        Mode& m = mModes[i];
++        const int a = i >> 5 & 3, b = i >> 7 & 3;
++        int w = 0, h = 0, r;
++        bool dual = i >> 10 & 1, high = i >> 9 & 1;
++        m = {};
++        if (i & 3) {
++            r = (i & 3) << 1 | (i >> 4 & 1);
++            switch (i >> 2 & 3) {
++                case 0:
++                    w = b + 4, h = a + 2;
++                    break;
++                case 1:
++                    w = b + 8, h = a + 2;
++                    break;
++                case 2:
++                    w = a + 2, h = b + 8;
++                    break;
++                case 3:
++                    if (b & 2)
++                        w = (b & 1) + 2, h = a + 2;
++                    else
++                        w = a + 2, h = b + 6;
++                    break;
++            }
++        } else {
++            if ((i >> 6 & 7) == 7 || !(i & 15)) continue; // reserved, or one colour for all texels
++            r = (i >> 2 & 3) << 1 | (i >> 4 & 1);
++            switch (b) {
++                case 0:
++                    w = 12, h = a + 2;
++                    break;
++                case 1:
++                    w = a + 2, h = 12;
++                    break;
++                case 2:
++                    w = a + 6, h = (i >> 9 & 3) + 6, dual = high = false;
++                    break;
++                case 3:
++                    w = a & 1 ? 10 : 6, h = 16 - w;
++                    break;
++            }
++        }
++        const int range = r - 2 + (high ? 6 : 0), n = w * h * (dual ? 2 : 1);
++        if (r < 2 || w > blockWidth || h > blockHeight || n > 64) continue;
++        const int bits = sequenceBits(kWeightRange[range], n);
++        if (bits < 24 || bits > 96) continue;
++        m = {static_cast<uint8_t>(w), static_cast<uint8_t>(h),    static_cast<uint8_t>(range),
++             static_cast<uint8_t>(n), static_cast<uint8_t>(bits), dual};
++        if (!mInfill[w][h]) mInfill[w][h] = makeInfill(w, h);
++    }
++}
++
++const AstcDecoder& AstcDecoder::get(int blockWidth, int blockHeight, bool srgb) {
++    static std::mutex lock;
++    static const AstcDecoder* decoders[kMaxBlockSize + 1][kMaxBlockSize + 1][2];
++    std::lock_guard<std::mutex> l(lock);
++    const AstcDecoder*& d = decoders[blockWidth][blockHeight][srgb];
++    if (!d) d = new AstcDecoder(blockWidth, blockHeight, srgb);
++    return *d;
++}
++
++std::unique_ptr<AstcDecoder::InfillChunk[]> AstcDecoder::makeInfill(int gridWidth,
++                                                                    int gridHeight) const {
++    auto c = std::make_unique<InfillChunk[]>(mChunks * mBlockHeight);
++    const int ds = (1024 + mBlockWidth / 2) / (mBlockWidth - 1),
++              dt = (1024 + mBlockHeight / 2) / (mBlockHeight - 1);
++    for (int y = 0; y < mBlockHeight; y++) {
++        for (int x = 0; x < mBlockWidth; x++) {
++            const int gs = (ds * x * (gridWidth - 1) + 32) >> 6,
++                      gt = (dt * y * (gridHeight - 1) + 32) >> 6;
++            const int fs = gs & 15, ft = gt & 15, first = (gs >> 4) + (gt >> 4) * gridWidth;
++            const int w11 = (fs * ft + 8) >> 4;
++            const int index[4] = {first, first + 1, first + gridWidth, first + gridWidth + 1};
++            const int factor[4] = {16 - fs - ft + w11, fs - w11, ft - w11, w11};
++            InfillChunk& to = c[y * mChunks + x / 8];
++            for (int i = 0; i < 4; i++) {
++                // the ones behind the grid's edge have the factor 0
++                to.index[i][x % 8] = factor[i] ? index[i] : 0;
++                to.factor[i][x % 8] = factor[i];
++            }
++        }
++    }
++    return c;
++}
++
++void AstcDecoder::fillBlock(uint32_t rgba, uint8_t* out, size_t stride) const {
++    const uint32x4_t v = vdupq_n_u32(rgba);
++    for (int y = 0; y < mBlockHeight; y++, out += stride) {
++        for (int i = 0; i < mChunks * 2; i++) vst1q_u8(out + i * 16, vreinterpretq_u8_u32(v));
++    }
++}
++
++void AstcDecoder::decodeBlock(const uint8_t* in, uint8_t* out, size_t stride) const {
++    static constexpr uint32_t kError = 0xffff00ff;
++    const AstcTables& t = mTables;
++    uint32_t block[6]; // two more words, so that reads behind the end are harmless
++    memcpy(block, in, 16);
++    block[4] = block[5] = 0;
++    const uint32_t head = block[0];
++    const Mode& m = mModes[head & 0x7ff];
++
++    if (!m.bits) {
++        if ((head & 0x3ff) != 0x1fc) return fillBlock(kError, out, stride); // invalid or HDR
++        // One colour. The texture coordinates where it is valid must be all ones or a real range.
++        const uint64_t q = static_cast<uint64_t>(block[1]) << 32 | block[0];
++        const unsigned s0 = q >> 12 & 0x1fff, s1 = q >> 25 & 0x1fff, t0 = q >> 38 & 0x1fff,
++                       t1 = q >> 51 & 0x1fff;
++        if ((s0 & s1 & t0 & t1) != 0x1fff && (s0 >= s1 || t0 >= t1))
++            return fillBlock(kError, out, stride);
++        return fillBlock((block[2] >> 8 & 0xff) | (block[2] >> 24) << 8 |
++                                 (block[3] >> 8 & 0xff) << 16 | (block[3] >> 24) << 24,
++                         out, stride);
++    }
++
++    // How many colours are there, and in which form?
++    const uint8_t* p = reinterpret_cast<const uint8_t*>(block);
++    const int parts = (head >> 11 & 3) + 1;
++    int mode[4], pairs = 0, used, below = 128 - m.bits; // bits used at the start; end of the rest
++    if (parts == 1) {
++        mode[0] = head >> 13 & 15;
++        pairs = (mode[0] >> 2) + 1;
++        used = 17;
++    } else {
++        if (m.dualPlane && parts == 4) return fillBlock(kError, out, stride);
++        const unsigned c = head >> 23 & 63;
++        used = 29;
++        if (c & 3) { // a mode per partition; the bits that don't fit are in front of the weights
++            const int extra = 3 * parts - 4, base = (c & 3) - 1;
++            below -= extra;
++            const unsigned all = c >> 2 | (bitsAt(p, below) & ((1 << extra) - 1)) << 4;
++            for (int i = 0; i < parts; i++) {
++                mode[i] = (base + (all >> i & 1)) << 2 | (all >> (parts + 2 * i) & 3);
++                pairs += (mode[i] >> 2) + 1;
++            }
++        } else {
++            for (int i = 0; i < parts; i++) mode[i] = c >> 2;
++            pairs = parts * ((c >> 4) + 1);
++        }
++    }
++    int channel = -1; // the one with its own weights
++    if (m.dualPlane) {
++        below -= 2;
++        channel = bitsAt(p, below) & 3;
++    }
++    if (pairs > 9 || below < used) return fillBlock(kError, out, stride);
++    const int range = t.colorRange[pairs][below - used];
++    if (range == 255) return fillBlock(kError, out, stride);
++
++    uint8_t values[32];
++    Endpoints ends;
++    readSequence(p, used, pairs * 2, kColorRange[range], t.color[range], t, values);
++    for (int i = 0, at = 0; i < parts; i++) {
++        decodeEndpoints(mode[i], values + at, i, ends);
++        at += ((mode[i] >> 2) + 1) * 2;
++    }
++
++    // The weights are stored backwards from the end of the block.
++    uint32_t mirrored[6] = {__builtin_bitreverse32(block[3]),
++                            __builtin_bitreverse32(block[2]),
++                            __builtin_bitreverse32(block[1]),
++                            __builtin_bitreverse32(block[0]),
++                            0,
++                            0};
++    alignas(16) uint8_t grid[2][72]; // by plane
++    readSequence(reinterpret_cast<const uint8_t*>(mirrored), 0, m.weights, kWeightRange[m.range],
++                 t.weight[m.range], t, grid[0]);
++    const int planes = m.dualPlane ? 2 : 1, perPlane = m.weights / planes;
++    if (m.dualPlane) { // they take turns
++        for (int i = 0; i < perPlane; i += 16) {
++            const uint8x16x2_t v = vld2q_u8(grid[0] + i * 2);
++            vst1q_u8(grid[1] + i, v.val[1]);
++            vst1q_u8(grid[0] + i, v.val[0]);
++        }
++    }
++
++    const InfillChunk* fill = mInfill[m.gridWidth][m.gridHeight].get();
++    uint8x8x4_t low[2], high[2];
++    for (int i = 0; i < planes; i++) {
++        for (int k = 0; k < 4; k++) {
++            low[i].val[k] = vld1_u8(grid[i] + k * 8);
++            high[i].val[k] = vld1_u8(grid[i] + 32 + k * 8);
++        }
++    }
++    const bool large = perPlane > 32, srgb = mSrgb;
++    auto weights = [&](int plane, const InfillChunk& c) {
++        uint16x8_t sum = vdupq_n_u16(0);
++        for (int k = 0; k < 4; k++) {
++            const uint8x8_t index = vld1_u8(c.index[k]);
++            uint8x8_t v = vtbl4_u8(low[plane], index);
++            if (large) v = vtbx4_u8(v, high[plane], vsub_u8(index, vdup_n_u8(32)));
++            sum = vmlal_u8(sum, v, vld1_u8(c.factor[k]));
++        }
++        return vrshrn_n_u16(sum, 4);
++    };
++
++    uint8x8_t a[4], b[4];
++    for (int c = 0; c < 4; c++) {
++        a[c] = parts == 1 ? vdup_n_u8(ends.v[0][c][0]) : vld1_u8(ends.v[0][c]);
++        b[c] = parts == 1 ? vdup_n_u8(ends.v[1][c][0]) : vld1_u8(ends.v[1][c]);
++    }
++    if (parts == 1 && !m.dualPlane) {
++        for (int y = 0; y < mBlockHeight; y++, out += stride) {
++            for (int x = 0; x < mChunks; x++) {
++                const uint8x8_t w = weights(0, *fill++);
++                uint8x8x4_t px;
++                for (int c = 0; c < 4; c++) px.val[c] = mix(a[c], b[c], w, srgb);
++                vst4_u8(out + x * 32, px);
++            }
++        }
++        return;
++    }
++    const Partitions which(head >> 13 & 1023, parts, mBlockWidth * mBlockHeight < 31);
++    for (int y = 0; y < mBlockHeight; y++, out += stride) {
++        for (int x = 0; x < mChunks; x++, fill++) {
++            const uint8x8_t w = weights(0, *fill), w2 = m.dualPlane ? weights(1, *fill) : w;
++            const uint8x8_t part = parts == 1 ? vdup_n_u8(0) : which.at(x * 8, y);
++            uint8x8x4_t px;
++            for (int c = 0; c < 4; c++) {
++                px.val[c] = mix(vtbl1_u8(a[c], part), vtbl1_u8(b[c], part), c == channel ? w2 : w,
++                                srgb);
++            }
++            vst4_u8(out + x * 32, px);
++        }
++    }
++}
++
++void AstcDecoder::decodeRow(const uint8_t* in, int blocks, uint8_t* out, size_t stride) const {
++    // From left to right: a block may write behind its own right edge, which the next one corrects.
++    for (int i = 0; i < blocks; i++) decodeBlock(in + i * 16, out + i * mBlockWidth * 4, stride);
++}
++
++} // namespace gles
++} // namespace android
++
++#endif // __ARM_NEON
+diff --git a/opengl/libs/GLES2/astc_decoder.h b/opengl/libs/GLES2/astc_decoder.h
+new file mode 100644
+index 0000000000..6c6c4986ff
+--- /dev/null
++++ b/opengl/libs/GLES2/astc_decoder.h
+@@ -0,0 +1,113 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#pragma once
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include <memory>
++
++namespace android {
++namespace gles {
++
++struct AstcTables; // what all decoders share
++
++/**
++ * Decodes ASTC blocks of one 2D block size (LDR profile) to RGBA8, with NEON.
++ *
++ * An object can be used by several threads at once. It holds tables of up to 200 KB, so the
++ * shared ones from get() should be used.
++ */
++class AstcDecoder {
++public:
++    static constexpr int kMaxBlockSize = 12;
++    // Texels per row that decodeRow() may write behind the last block.
++    static constexpr int kPadding = 16;
++
++    /**
++     * @brief  The shared decoder of a block size
++     * @param  blockWidth   texels per block, one of the 14 sizes of the ASTC specification
++     * @param  blockHeight  rows per block
++     * @param  srgb         whether the texture format is an sRGB one (it rounds differently)
++     * @return the decoder; it stays valid
++     */
++    static const AstcDecoder& get(int blockWidth, int blockHeight, bool srgb);
++
++    /**
++     * @brief  Decodes a row of blocks
++     * @param  in      blocks, 16 bytes each
++     * @param  blocks  number of blocks
++     * @param  out     receives blockHeight rows of RGBA8 texels
++     * @param  stride  bytes from one row to the next; must leave room for kPadding more texels
++     * @return nothing. Invalid blocks become magenta, as the specification wants it.
++     */
++    void decodeRow(const uint8_t* in, int blocks, uint8_t* out, size_t stride) const;
++
++private:
++    // What the lowest 11 bits of a block say.
++    struct Mode {
++        uint8_t gridWidth, gridHeight; // size of the weight grid
++        uint8_t range;                 // index of the weights' value range
++        uint8_t weights;               // number of stored weights, for both planes
++        uint8_t bits;                  // size of the stored weights; 0 if the mode is invalid
++        bool dualPlane;                // one colour channel has weights of its own
++    };
++    // For eight texels: which four weights of the grid they use, and how much of each.
++    struct InfillChunk {
++        uint8_t index[4][8];
++        uint8_t factor[4][8];
++    };
++
++    AstcDecoder(int blockWidth, int blockHeight, bool srgb);
++
++    /**
++     * @brief  Decodes one block
++     * @param  in      the block
++     * @param  out     receives the texels, in units of 8 per row
++     * @param  stride  bytes from one row to the next
++     * @return nothing
++     */
++    void decodeBlock(const uint8_t* in, uint8_t* out, size_t stride) const;
++
++    /**
++     * @brief  Fills a block with one colour
++     * @param  rgba    the colour, red in the lowest byte
++     * @param  out     receives the texels
++     * @param  stride  bytes from one row to the next
++     * @return nothing
++     */
++    void fillBlock(uint32_t rgba, uint8_t* out, size_t stride) const;
++
++    /**
++     * @brief  Makes the table to enlarge a weight grid to the block's size
++     * @param  gridWidth   weights per row
++     * @param  gridHeight  rows of weights
++     * @return mChunks * mBlockHeight entries, row by row
++     */
++    std::unique_ptr<InfillChunk[]> makeInfill(int gridWidth, int gridHeight) const;
++
++    const AstcTables& mTables;
++    const int mBlockWidth, mBlockHeight;
++    const int mChunks; // groups of eight texels per row
++    const bool mSrgb;
++    Mode mModes[2048];
++    // By grid width and height
++    std::unique_ptr<InfillChunk[]> mInfill[kMaxBlockSize + 1][kMaxBlockSize + 1];
++};
++
++} // namespace gles
++} // namespace android
+diff --git a/opengl/libs/GLES2/astc_emulation.cpp b/opengl/libs/GLES2/astc_emulation.cpp
+new file mode 100644
+index 0000000000..a4ae0e0ed3
+--- /dev/null
++++ b/opengl/libs/GLES2/astc_emulation.cpp
+@@ -0,0 +1,731 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#include "astc_emulation.h"
++
++#include <GLES2/gl2ext.h>
++#include <log/log.h>
++#include <pthread.h>
++#include <string.h>
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <new>
++#include <numeric>
++#include <utility>
++#include <vector>
++
++#include "../egl_impl.h"
++#include "../hooks.h"
++#include "astc_decoder.h"
++#include "etc2_encoder.h"
++
++namespace android {
++namespace gles {
++
++namespace {
++
++constexpr GLenum kFirstLinear = GL_COMPRESSED_RGBA_ASTC_4x4_KHR;
++constexpr GLenum kFirstSrgb = GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR;
++constexpr int kFormats = 14; // of each kind
++
++/**
++ * @brief  Whether a format is one of GL_KHR_texture_compression_astc_ldr
++ * @param  format  internal format
++ * @return true if it is
++ */
++constexpr bool isAstc(GLenum format) {
++    return format - kFirstLinear < kFormats || format - kFirstSrgb < kFormats;
++}
++
++} // namespace
++
++#if defined(__ARM_NEON) // the converter is written for it
++
++namespace {
++
++/** @brief The driver's functions. @return them, for the current context */
++const gl_hooks_t::gl_t& driver() {
++    return getGlThreadSpecific()->gl;
++}
++
++// ------------------------------------------------------------------------------------- formats
++
++// An ASTC format and what it becomes.
++struct Format {
++    int blockWidth, blockHeight;
++    bool srgb;
++    GLenum etc2;
++
++    /** @brief Describes a format. @param astc one for which isAstc() is true */
++    explicit Format(GLenum astc) {
++        static constexpr uint8_t kSize[kFormats][2] = {{4, 4},   {5, 4},  {5, 5},  {6, 5},
++                                                       {6, 6},   {8, 5},  {8, 6},  {8, 8},
++                                                       {10, 5},  {10, 6}, {10, 8}, {10, 10},
++                                                       {12, 10}, {12, 12}};
++        srgb = astc >= kFirstSrgb;
++        const uint8_t* size = kSize[astc - (srgb ? kFirstSrgb : kFirstLinear)];
++        blockWidth = size[0];
++        blockHeight = size[1];
++        etc2 = srgb ? GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC : GL_COMPRESSED_RGBA8_ETC2_EAC;
++    }
++
++    /**
++     * @brief  Size of an image in this format
++     * @param  width, height  its size in texels
++     * @return the number of bytes; -1 if the size is negative
++     */
++    int64_t bytes(int width, int height) const {
++        if (width < 0 || height < 0) return -1;
++        return (int64_t{width} + blockWidth - 1) / blockWidth *
++                ((int64_t{height} + blockHeight - 1) / blockHeight) * 16;
++    }
++
++    /** @brief Whether every block consists of whole ETC2 blocks. @return true if so */
++    bool fitsEtc2() const { return blockWidth % 4 == 0 && blockHeight % 4 == 0; }
++};
++
++/** @brief Rounds up to whole ETC2 blocks. @param v texels @return a multiple of 4 */
++constexpr int align4(int v) {
++    return (v + 3) & ~3;
++}
++
++/** @brief Size of an ETC2 image. @param width, height its size in texels @return bytes */
++constexpr size_t etc2Bytes(int width, int height) {
++    return static_cast<size_t>(align4(width)) * align4(height);
++}
++
++// ---------------------------------------------------------------------------------- conversion
++
++/**
++ * @brief  Decodes rows of blocks
++ * @param  decoder  for the image's format
++ * @param  in       the image's blocks
++ * @param  f        its format
++ * @param  width    texels per row
++ * @param  height   rows
++ * @param  y        first row to decode, a multiple of the block height
++ * @param  rows     number of rows, a multiple of the block height; only those in the image count
++ * @param  out      receives RGBA8 texels
++ * @param  stride   bytes from one row to the next, see rowBytes()
++ * @return nothing
++ */
++void decodeRows(const AstcDecoder& decoder, const uint8_t* in, const Format& f, int width,
++                int height, int y, int rows, uint8_t* out, size_t stride) {
++    const int blocks = (width + f.blockWidth - 1) / f.blockWidth;
++    for (int end = std::min(y + rows, height); y < end; y += f.blockHeight) {
++        decoder.decodeRow(in + static_cast<size_t>(y / f.blockHeight) * blocks * 16, blocks, out,
++                          stride);
++        out += f.blockHeight * stride;
++    }
++}
++
++/**
++ * @brief  Size of a row of decoded texels, with the space that the decoder and the encoder need
++ * @param  f      format
++ * @param  width  texels per row
++ * @return bytes
++ */
++size_t rowBytes(const Format& f, int width) {
++    return static_cast<size_t>((width + f.blockWidth - 1) / f.blockWidth * f.blockWidth +
++                               AstcDecoder::kPadding) *
++            4;
++}
++
++// An image on its way from ASTC to ETC2. Several threads can work on it.
++class Conversion {
++public:
++    /**
++     * @brief  Prepares a conversion
++     * @param  f       format of the image
++     * @param  in      its blocks
++     * @param  width   its size in texels
++     * @param  height  rows
++     * @param  out     receives etc2Bytes() bytes
++     */
++    Conversion(const Format& f, const uint8_t* in, int width, int height, uint8_t* out)
++          : mFormat(f),
++            mDecoder(AstcDecoder::get(f.blockWidth, f.blockHeight, f.srgb)),
++            mIn(in),
++            mWidth(width),
++            mHeight(height),
++            mOut(out),
++            mRows(std::lcm(f.blockHeight, 4)) {}
++
++    /**
++     * @brief  Converts the image; large ones with the help of other threads
++     * @return false if there wasn't enough memory
++     */
++    bool run() {
++        static constexpr int kMaxHelpers = 3;
++        const int64_t texels = int64_t{mWidth} * mHeight;
++        const int strips = (mHeight + mRows - 1) / mRows;
++        int helpers = kMaxHelpers;
++        if (texels < 200000) helpers = texels < 40000 ? 0 : 1;
++        helpers = std::min(helpers, strips - 1);
++        pthread_t thread[kMaxHelpers];
++        int started = 0;
++        if (helpers > 0) {
++            pthread_attr_t attr;
++            pthread_attr_init(&attr);
++            pthread_attr_setstacksize(&attr, 64 * 1024);
++            auto help = [](void* c) -> void* {
++                static_cast<Conversion*>(c)->work();
++                return nullptr;
++            };
++            while (started < helpers && !pthread_create(&thread[started], &attr, help, this))
++                started++;
++            pthread_attr_destroy(&attr);
++        }
++        work();
++        for (int i = 0; i < started; i++) pthread_join(thread[i], nullptr);
++        return mDone == strips;
++    }
++
++private:
++    /** @brief Converts one strip after the other until none is left. @return nothing */
++    void work() {
++        const size_t stride = rowBytes(mFormat, mWidth);
++        const std::unique_ptr<uint8_t[]> strip(new (std::nothrow) uint8_t[stride * mRows]);
++        if (!strip) return;
++        const int width = align4(mWidth);
++        for (int y; (y = mNext++ * mRows) < mHeight; mDone++) {
++            decodeRows(mDecoder, mIn, mFormat, mWidth, mHeight, y, mRows, strip.get(), stride);
++            // What is outside of the image becomes the same as its edge: that costs no quality.
++            const int rows = std::min(mRows, mHeight - y);
++            for (int i = 0; i < rows && width > mWidth; i++) {
++                uint32_t* row = reinterpret_cast<uint32_t*>(strip.get() + i * stride);
++                std::fill(row + mWidth, row + width, row[mWidth - 1]);
++            }
++            for (int i = rows; i < align4(rows); i++) {
++                memcpy(strip.get() + i * stride, strip.get() + (rows - 1) * stride, width * 4);
++            }
++            for (int i = 0; i < rows; i += 4) {
++                etc2EncodeRow(strip.get() + i * stride, stride, width / 4,
++                              mOut + static_cast<size_t>(y + i) * width);
++            }
++        }
++    }
++
++    const Format mFormat;
++    const AstcDecoder& mDecoder;
++    const uint8_t* const mIn;
++    const int mWidth, mHeight;
++    uint8_t* const mOut;
++    const int mRows; // of a strip: whole blocks in both formats
++    std::atomic<int> mNext{0}, mDone{0};
++};
++
++/**
++ * @brief  Converts an image
++ * @param  f       its format
++ * @param  in      its blocks
++ * @param  width   its size in texels, not 0
++ * @param  height  rows, not 0
++ * @return etc2Bytes() bytes, or null if there isn't enough memory
++ */
++std::unique_ptr<uint8_t[]> convert(const Format& f, const uint8_t* in, int width, int height) {
++    std::unique_ptr<uint8_t[]> out(new (std::nothrow) uint8_t[etc2Bytes(width, height)]);
++    if (!out || !Conversion(f, in, width, height, out.get()).run()) {
++        ALOGE("not enough memory to convert an ASTC image with %d x %d texels", width, height);
++        return nullptr;
++    }
++    return out;
++}
++
++// ------------------------------------------------------------------------------------- uploads
++
++// The blocks that an app uploads. If they are in a buffer object, it is unbound as long as this
++// exists: the converted image is in the memory.
++class Source {
++public:
++    /**
++     * @brief  Finds the blocks
++     * @param  data  what the app has passed: address, offset in the buffer object, or null
++     * @param  size  number of bytes
++     */
++    Source(const void* data, GLsizei size) : mBlocks(static_cast<const uint8_t*>(data)) {
++        if (!size) {
++            mBlocks = nullptr;
++            return;
++        }
++        const auto& gl = driver();
++        gl.glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &mBuffer);
++        if (!mBuffer) return;
++        mBlocks = static_cast<const uint8_t*>(gl.glMapBufferRange(GL_PIXEL_UNPACK_BUFFER,
++                                                                  reinterpret_cast<GLintptr>(data),
++                                                                  size, GL_MAP_READ_BIT));
++        mFailed = !mBlocks;
++        if (mFailed) return;
++        gl.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
++    }
++
++    /** @brief Binds the buffer object again. */
++    ~Source() {
++        if (!mBuffer || mFailed) return;
++        const auto& gl = driver();
++        gl.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, mBuffer);
++        gl.glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
++    }
++
++    Source(const Source&) = delete;
++    Source& operator=(const Source&) = delete;
++
++    /** @brief The blocks. @return their address, or null if there are none */
++    const uint8_t* blocks() const { return mBlocks; }
++
++    /** @brief Whether reading the buffer object failed, with an error of the driver. @return so */
++    bool failed() const { return mFailed; }
++
++private:
++    const uint8_t* mBlocks;
++    GLint mBuffer = 0;
++    bool mFailed = false;
++};
++
++// Where an image or a part of it belongs.
++struct Place {
++    GLenum target;
++    GLint level;
++    int x, y;
++    int layer; // of an array texture, or -1
++    int width, height;
++
++    /**
++     * @brief  A part of this place
++     * @param  dx, dy  where it starts, from the start of this one
++     * @param  w, h    its size
++     * @return the part
++     */
++    Place resized(int dx, int dy, int w, int h) const {
++        return {target, level, x + dx, y + dy, layer, w, h};
++    }
++
++    /**
++     * @brief  Uploads an ETC2 image to this place
++     * @param  f     format
++     * @param  etc2  its blocks
++     * @return nothing
++     */
++    void upload(const Format& f, const uint8_t* etc2) const {
++        const auto& gl = driver();
++        const GLsizei size = etc2Bytes(width, height);
++        if (layer < 0) {
++            gl.glCompressedTexSubImage2D(target, level, x, y, width, height, f.etc2, size, etc2);
++        } else {
++            gl.glCompressedTexSubImage3D(target, level, x, y, layer, width, height, 1, f.etc2, size,
++                                         etc2);
++        }
++    }
++};
++
++// ---------------------------------------------------------------- parts of textures
++
++/*
++ * An app may replace any part of a texture that consists of whole ASTC blocks. There are two cases
++ * in which this isn't simply the same with ETC2 blocks, and this class deals with them:
++ *
++ * - If the size of the ASTC blocks isn't a multiple of 4, a part can end in the middle of an ETC2
++ *   block. The texels of such blocks are remembered until the rest has been uploaded, too.
++ *
++ * - If the size of the level isn't a multiple of 4, a part can end at its right or lower edge.
++ *   OpenGL ES allows that, but Qualcomm's driver only if the part reaches the corner between them.
++ *   So the last column and the last row are always uploaded up to that corner, and their blocks
++ *   are remembered for this.
++ *
++ * Textures are told apart by their names. If contexts that share nothing use the same name for such
++ * textures, some texels at the edges of the parts can become wrong, but nothing worse happens.
++ */
++class Parts {
++public:
++    /** @brief The only object of this class. @return it */
++    static Parts& get() {
++        // Never deleted: other threads could still use it while the process ends.
++        static Parts* const parts = new Parts;
++        return *parts;
++    }
++
++    /**
++     * @brief  Takes note of a new level of the texture that is bound
++     * @param  f       format
++     * @param  target  where it is bound
++     * @param  level   number of the level
++     * @param  width   its size in texels
++     * @param  height  rows
++     * @param  blank   whether it was created without an image
++     * @return nothing
++     */
++    void define(const Format& f, GLenum target, int level, int width, int height, bool blank) {
++        const bool simple = f.fitsEtc2() && width % 4 == 0 && height % 4 == 0;
++        const bool tiny = width <= 4 && height <= 4; // these can only be replaced as a whole
++        const std::pair<GLuint, int> key(boundTexture(target), level);
++        const std::lock_guard<std::mutex> lock(mLock);
++        mLevels.erase(key);
++        if (simple || tiny || width <= 0 || height <= 0) return;
++        Level& l = mLevels[key];
++        l.width = width;
++        l.height = height;
++        l.blank = blank;
++    }
++
++    /**
++     * @brief  Uploads a part of a level if that needs special care
++     * @param  f   format
++     * @param  p   place
++     * @param  in  ASTC blocks
++     * @return false if it doesn't, or if the place isn't valid (the driver then sets the error)
++     */
++    bool upload(const Format& f, const Place& p, const uint8_t* in) {
++        const GLuint texture = boundTexture(p.target);
++        const std::lock_guard<std::mutex> lock(mLock);
++        const auto it = mLevels.find({texture, p.level});
++        if (it == mLevels.end()) return false;
++        Level& l = it->second;
++        if (p.x < 0 || p.y < 0 || p.x > l.width - p.width || p.y > l.height - p.height)
++            return false;
++        if (p.width == l.width && p.height == l.height) { // everything
++            const int layer = layerOf(p);
++            std::erase_if(l.unfinished, [&](const auto& b) { return b.first.layer == layer; });
++            std::erase_if(l.edge, [&](const auto& b) { return b.first.layer == layer; });
++            l.blank = false;
++            return false;
++        }
++
++        // The ETC2 blocks that contain the part
++        Place whole = p;
++        whole.x = p.x & ~3;
++        whole.y = p.y & ~3;
++        whole.width = std::min(align4(p.x + p.width), l.width) - whole.x;
++        whole.height = std::min(align4(p.y + p.height), l.height) - whole.y;
++        const bool complete = whole.width == p.width && whole.height == p.height;
++        if (complete && whole.width % 4 == 0 && whole.height % 4 == 0) return false;
++        if (const auto etc2 =
++                    complete ? convert(f, in, p.width, p.height) : merge(l, f, p, whole, in)) {
++            put(l, f, whole, etc2.get());
++        }
++        return true;
++    }
++
++private:
++    // Which ETC2 block it is
++    struct Position {
++        int layer, row, column;
++        auto operator<=>(const Position&) const = default;
++    };
++    // An ETC2 block of which only some texels are known
++    struct Unfinished {
++        uint32_t texel[16];
++        uint16_t known; // a bit for each
++    };
++    struct Level {
++        int width, height;
++        bool blank; // all that isn't known yet is undefined
++        std::map<Position, Unfinished> unfinished;
++        // The last column and the last row, if the size isn't a multiple of 4
++        std::map<Position, std::array<uint8_t, 16>> edge;
++    };
++    static constexpr size_t kMaxUnfinished = 20000; // per level; that is about 2 MB
++
++    Parts() = default;
++
++    /**
++     * @brief  The name of a texture
++     * @param  target  where it is bound
++     * @return the name
++     */
++    static GLuint boundTexture(GLenum target) {
++        GLint name = 0;
++        driver().glGetIntegerv(target == GL_TEXTURE_2D ? GL_TEXTURE_BINDING_2D
++                                       : target == GL_TEXTURE_2D_ARRAY
++                                       ? GL_TEXTURE_BINDING_2D_ARRAY
++                                       : GL_TEXTURE_BINDING_CUBE_MAP,
++                               &name);
++        return name;
++    }
++
++    /** @brief Tells layers and the sides of a cube apart. @param p place @return a number */
++    static int layerOf(const Place& p) { return p.layer >= 0 ? p.layer : p.target; }
++
++    /**
++     * @brief  Converts a part that doesn't consist of whole ETC2 blocks
++     * @param  l      level
++     * @param  f      format
++     * @param  p      place of the part
++     * @param  whole  place of the ETC2 blocks that contain it
++     * @param  in     ASTC blocks
++     * @return ETC2 blocks. The texels in them that don't belong to the part are what was uploaded
++     *         there before, or like the nearest one of the part. Null if there isn't enough memory.
++     */
++    static std::unique_ptr<uint8_t[]> merge(Level& l, const Format& f, const Place& p,
++                                            const Place& whole, const uint8_t* in) {
++        const int columns = align4(whole.width) / 4, rows = align4(whole.height) / 4;
++        const int stride = columns * 4 + 4; // the encoder may read another block
++        const size_t decoded = rowBytes(f, p.width);
++        const std::unique_ptr<uint32_t[]> texels(new (std::nothrow) uint32_t[stride * rows * 4]);
++        const std::unique_ptr<uint8_t[]> strip(new (std::nothrow) uint8_t[decoded * f.blockHeight]);
++        std::unique_ptr<uint8_t[]> etc2(new (std::nothrow) uint8_t[columns * rows * 16]);
++        if (!texels || !strip || !etc2) {
++            ALOGE("not enough memory to convert a part of an ASTC image");
++            return nullptr;
++        }
++        // Both take coordinates in the level.
++        auto texel = [&](int x, int y) -> uint32_t& {
++            return texels[(y - whole.y) * stride + x - whole.x];
++        };
++        const int right = p.x + p.width, bottom = p.y + p.height;
++        auto inPart = [&](int x, int y) { return x >= p.x && y >= p.y && x < right && y < bottom; };
++
++        const AstcDecoder& decoder = AstcDecoder::get(f.blockWidth, f.blockHeight, f.srgb);
++        for (int y = 0; y < p.height; y += f.blockHeight) {
++            decodeRows(decoder, in, f, p.width, p.height, y, f.blockHeight, strip.get(), decoded);
++            for (int i = 0; i < f.blockHeight && y + i < p.height; i++) {
++                memcpy(&texel(p.x, p.y + y + i), strip.get() + i * decoded, p.width * 4);
++            }
++        }
++
++        for (int y = whole.y; y < whole.y + rows * 4; y += 4) {
++            for (int x = whole.x; x < whole.x + columns * 4; x += 4) {
++                if (inPart(x, y) && inPart(x + 3, y + 3)) continue;
++                const Position position = {layerOf(p), y / 4, x / 4};
++                Unfinished& u = l.unfinished[position];
++                const int endX = std::min(x + 4, l.width), endY = std::min(y + 4, l.height);
++                bool finished = true;
++                for (int ty = y; ty < endY; ty++) {
++                    for (int tx = x; tx < endX; tx++) {
++                        const int i = (ty - y) * 4 + tx - x;
++                        if (inPart(tx, ty)) {
++                            u.texel[i] = texel(tx, ty);
++                            u.known |= 1 << i;
++                        } else if (u.known >> i & 1) {
++                            texel(tx, ty) = u.texel[i];
++                        } else {
++                            texel(tx, ty) = texel(std::clamp(tx, p.x, right - 1),
++                                                  std::clamp(ty, p.y, bottom - 1));
++                            finished = false;
++                        }
++                    }
++                }
++                // What is outside of the level becomes the same as its edge, as in Conversion.
++                for (int i = 0; i < 16; i++) {
++                    const int tx = x + i % 4, ty = y + i / 4;
++                    if (tx >= endX || ty >= endY) {
++                        texel(tx, ty) = texel(std::min(tx, endX - 1), std::min(ty, endY - 1));
++                    }
++                }
++                if (finished) l.unfinished.erase(position);
++            }
++        }
++        if (l.unfinished.size() > kMaxUnfinished) l.unfinished.clear();
++
++        for (int i = 0; i < rows; i++) {
++            etc2EncodeRow(reinterpret_cast<const uint8_t*>(texels.get() + i * 4 * stride),
++                          stride * 4, columns, etc2.get() + i * columns * 16);
++        }
++        return etc2;
++    }
++
++    /**
++     * @brief  Uploads whole ETC2 blocks, in a way that the driver accepts
++     * @param  l     level
++     * @param  f     format
++     * @param  p     place; its size is a multiple of 4, except at the edge of the level
++     * @param  etc2  the blocks
++     * @return nothing
++     */
++    static void put(Level& l, const Format& f, const Place& p, const uint8_t* etc2) {
++        const int columns = align4(p.width) / 4, rows = align4(p.height) / 4;
++        const int width = p.width & ~3, height = p.height & ~3; // without the last column and row
++        for (int i = 0; i < rows * columns; i++) {
++            const int row = i / columns, column = i % columns;
++            if (column * 4 < width && row * 4 < height) continue;
++            memcpy(l.edge[{layerOf(p), p.y / 4 + row, p.x / 4 + column}].data(), etc2 + i * 16, 16);
++        }
++        const int toRight = l.width - p.x, toBottom = l.height - p.y; // what is left to the corner
++        if ((width == p.width && height == p.height) ||
++            (p.width == toRight && p.height == toBottom)) {
++            p.upload(f, etc2);
++            return;
++        }
++        if (width && height) {
++            std::vector<uint8_t> inner(static_cast<size_t>(width) * height);
++            for (int i = 0; i < height / 4; i++) {
++                memcpy(&inner[i * width * 4], etc2 + i * columns * 16, width * 4);
++            }
++            p.resized(0, 0, width, height).upload(f, inner.data());
++        }
++        if (width < p.width) putEdge(l, f, p.resized(width, 0, p.width - width, toBottom));
++        if (height < p.height) putEdge(l, f, p.resized(0, height, toRight, p.height - height));
++    }
++
++    /**
++     * @brief  Uploads the end of the last column or row, from the blocks that are known. If they
++     *         aren't, and there is an image already, that is left as it is.
++     * @param  l  level
++     * @param  f  format
++     * @param  p  place, which ends at the corner
++     * @return nothing
++     */
++    static void putEdge(const Level& l, const Format& f, const Place& p) {
++        const int columns = align4(p.width) / 4, rows = align4(p.height) / 4;
++        std::vector<uint8_t> etc2(columns * rows * 16);
++        for (int i = 0; i < rows * columns; i++) {
++            const auto it = l.edge.find({layerOf(p), p.y / 4 + i / columns, p.x / 4 + i % columns});
++            if (it != l.edge.end()) {
++                memcpy(&etc2[i * 16], it->second.data(), 16);
++            } else if (!l.blank) {
++                return;
++            }
++        }
++        p.upload(f, etc2.data());
++    }
++
++    std::mutex mLock;
++    std::map<std::pair<GLuint, int>, Level> mLevels; // by the texture and the number of the level
++};
++
++/**
++ * @brief  Converts an image or a part of one and uploads it into an existing level
++ * @param  f       format
++ * @param  p       place
++ * @param  blocks  ASTC blocks
++ * @return nothing
++ */
++void convertAndUpload(const Format& f, const Place& p, const uint8_t* blocks) {
++    if (!p.width || !p.height) return;
++    if (Parts::get().upload(f, p, blocks)) return;
++    if (const auto etc2 = convert(f, blocks, p.width, p.height)) p.upload(f, etc2.get());
++}
++
++} // namespace
++
++// ------------------------------------------------------------------------------------ functions
++
++// A size that is wrong for sure: the driver then sets the error that OpenGL ES wants.
++constexpr GLsizei kWrongSize = -1;
++
++bool emulatesAstc(GLenum format) {
++    return isAstc(format) && egl_offers_astc_to_current_context();
++}
++
++void astcTexImage2D(GLenum target, GLint level, GLenum format, GLsizei width, GLsizei height,
++                    GLint border, GLsizei imageSize, const void* data) {
++    const Format f(format);
++    const auto& gl = driver();
++    if (imageSize != f.bytes(width, height) || border) {
++        gl.glCompressedTexImage2D(target, level, f.etc2, width, height, border, kWrongSize, data);
++        return;
++    }
++    const Source source(data, imageSize);
++    if (source.failed()) return;
++    std::unique_ptr<uint8_t[]> etc2;
++    if (source.blocks() && imageSize) etc2 = convert(f, source.blocks(), width, height);
++    gl.glCompressedTexImage2D(target, level, f.etc2, width, height, 0, etc2Bytes(width, height),
++                              etc2.get());
++    Parts::get().define(f, target, level, width, height, !etc2);
++}
++
++void astcTexImage3D(GLenum target, GLint level, GLenum format, GLsizei width, GLsizei height,
++                    GLsizei depth, GLint border, GLsizei imageSize, const void* data) {
++    const Format f(format);
++    const auto& gl = driver();
++    const int64_t layer = f.bytes(width, height), etc2 = layer < 0 ? -1 : etc2Bytes(width, height);
++    if (depth < 0 || layer < 0 || imageSize != layer * depth || border ||
++        etc2 * depth > INT32_MAX) {
++        gl.glCompressedTexImage3D(target, level, f.etc2, width, height, depth, border, kWrongSize,
++                                  data);
++        return;
++    }
++    const Source source(data, imageSize);
++    if (source.failed()) return;
++    gl.glCompressedTexImage3D(target, level, f.etc2, width, height, depth, 0, etc2 * depth,
++                              nullptr);
++    Parts::get().define(f, target, level, width, height, true);
++    for (int z = 0; z < depth && source.blocks(); z++) {
++        convertAndUpload(f, {target, level, 0, 0, z, width, height}, source.blocks() + z * layer);
++    }
++}
++
++void astcTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height,
++                       GLenum format, GLsizei imageSize, const void* data) {
++    const Format f(format);
++    if (imageSize != f.bytes(width, height)) {
++        driver().glCompressedTexSubImage2D(target, level, x, y, width, height, f.etc2, kWrongSize,
++                                           data);
++        return;
++    }
++    const Source source(data, imageSize);
++    if (source.blocks())
++        convertAndUpload(f, {target, level, x, y, -1, width, height}, source.blocks());
++}
++
++void astcTexSubImage3D(GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei width,
++                       GLsizei height, GLsizei depth, GLenum format, GLsizei imageSize,
++                       const void* data) {
++    const Format f(format);
++    const int64_t layer = f.bytes(width, height);
++    if (depth < 0 || z < 0 || layer < 0 || imageSize != layer * depth) {
++        driver().glCompressedTexSubImage3D(target, level, x, y, z, width, height, depth, f.etc2,
++                                           kWrongSize, data);
++        return;
++    }
++    const Source source(data, imageSize);
++    for (int i = 0; i < depth && source.blocks(); i++) {
++        convertAndUpload(f, {target, level, x, y, z + i, width, height},
++                         source.blocks() + i * layer);
++    }
++}
++
++void astcTexStorage2D(GLenum target, GLsizei levels, GLenum format, GLsizei width, GLsizei height) {
++    const Format f(format);
++    driver().glTexStorage2D(target, levels, f.etc2, width, height);
++    for (int i = 0; i < levels && i < 16; i++) {
++        Parts::get().define(f, target, i, std::max(width >> i, 1), std::max(height >> i, 1), true);
++    }
++}
++
++void astcTexStorage3D(GLenum target, GLsizei levels, GLenum format, GLsizei width, GLsizei height,
++                      GLsizei depth) {
++    const Format f(format);
++    driver().glTexStorage3D(target, levels, f.etc2, width, height, depth);
++    for (int i = 0; i < levels && i < 16; i++) {
++        Parts::get().define(f, target, i, std::max(width >> i, 1), std::max(height >> i, 1), true);
++    }
++}
++
++#else // without NEON, libEGL doesn't offer the extension
++
++bool emulatesAstc(GLenum) {
++    return false;
++}
++
++void astcTexImage2D(GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLsizei, const void*) {}
++void astcTexImage3D(GLenum, GLint, GLenum, GLsizei, GLsizei, GLsizei, GLint, GLsizei, const void*) {
++}
++void astcTexSubImage2D(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLsizei,
++                       const void*) {}
++void astcTexSubImage3D(GLenum, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei, GLenum,
++                       GLsizei, const void*) {}
++void astcTexStorage2D(GLenum, GLsizei, GLenum, GLsizei, GLsizei) {}
++void astcTexStorage3D(GLenum, GLsizei, GLenum, GLsizei, GLsizei, GLsizei) {}
++
++#endif
++
++} // namespace gles
++} // namespace android
+diff --git a/opengl/libs/GLES2/astc_emulation.h b/opengl/libs/GLES2/astc_emulation.h
+new file mode 100644
+index 0000000000..24922150f9
+--- /dev/null
++++ b/opengl/libs/GLES2/astc_emulation.h
+@@ -0,0 +1,68 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#pragma once
++
++#include <GLES3/gl3.h>
++
++/*
++ * GL_KHR_texture_compression_astc_ldr for GPUs that can't read ASTC textures, but ETC2 ones, such
++ * as the Adreno 330. There are games that come with ASTC textures only, and without the extension
++ * some of them don't even say so, but draw everything in black.
++ *
++ * libEGL adds the extension to the driver's list for the apps that shall have it (see
++ * offersAstc() in egl_object.cpp). The functions below stand in for the ones of OpenGL ES 3.0 when
++ * an app then uses an ASTC format: the textures are created with the format
++ * GL_COMPRESSED_RGBA8_ETC2_EAC or its sRGB counterpart, and images are converted while they are
++ * uploaded. They have the parameters of the functions they are named after.
++ */
++
++namespace android {
++namespace gles {
++
++/**
++ * @brief  Whether a format needs the functions below
++ * @param  format  internal format of a texture
++ * @return true if it is an ASTC one that only the wrapper offers to the current context
++ */
++bool emulatesAstc(GLenum format);
++
++/** @brief glCompressedTexImage2D() for ASTC. @param see OpenGL ES @return nothing */
++void astcTexImage2D(GLenum target, GLint level, GLenum format, GLsizei width, GLsizei height,
++                    GLint border, GLsizei imageSize, const void* data);
++
++/** @brief glCompressedTexImage3D() for ASTC. @param see OpenGL ES @return nothing */
++void astcTexImage3D(GLenum target, GLint level, GLenum format, GLsizei width, GLsizei height,
++                    GLsizei depth, GLint border, GLsizei imageSize, const void* data);
++
++/** @brief glCompressedTexSubImage2D() for ASTC. @param see OpenGL ES @return nothing */
++void astcTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height,
++                       GLenum format, GLsizei imageSize, const void* data);
++
++/** @brief glCompressedTexSubImage3D() for ASTC. @param see OpenGL ES @return nothing */
++void astcTexSubImage3D(GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei width,
++                       GLsizei height, GLsizei depth, GLenum format, GLsizei imageSize,
++                       const void* data);
++
++/** @brief glTexStorage2D() for ASTC. @param see OpenGL ES @return nothing */
++void astcTexStorage2D(GLenum target, GLsizei levels, GLenum format, GLsizei width, GLsizei height);
++
++/** @brief glTexStorage3D() for ASTC. @param see OpenGL ES @return nothing */
++void astcTexStorage3D(GLenum target, GLsizei levels, GLenum format, GLsizei width, GLsizei height,
++                      GLsizei depth);
++
++} // namespace gles
++} // namespace android
+diff --git a/opengl/libs/GLES2/etc2_encoder.cpp b/opengl/libs/GLES2/etc2_encoder.cpp
+new file mode 100644
+index 0000000000..e50e109793
+--- /dev/null
++++ b/opengl/libs/GLES2/etc2_encoder.cpp
+@@ -0,0 +1,400 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++// The block layouts are described in the ETC2 chapter of the Khronos Data Format Specification.
++// Of the five ways to store colours three are used: two base colours with 4 bits per channel, with
++// 5 bits and a difference, and a plane through the block for smooth gradients.
++
++#include "etc2_encoder.h"
++
++#if defined(__ARM_NEON)
++
++#include <arm_neon.h>
++#include <string.h>
++
++#include <algorithm>
++
++namespace android {
++namespace gles {
++namespace {
++
++// The texels of a block by channel, in the order of the format: column by column.
++struct Texels {
++    uint8x16_t c[4]; // red, green, blue, alpha
++};
++
++/**
++ * @brief  Loads two blocks that are next to each other
++ * @param  in      8 x 4 RGBA8 texels
++ * @param  stride  bytes from one row to the next
++ * @param  t       receives the left and the right block
++ * @return nothing
++ */
++inline void load(const uint8_t* in, size_t stride, Texels t[2]) {
++    const uint8x8x4_t r0 = vld4_u8(in), r1 = vld4_u8(in + stride), r2 = vld4_u8(in + 2 * stride),
++                      r3 = vld4_u8(in + 3 * stride);
++    for (int c = 0; c < 4; c++) {
++        const uint8x8x2_t a = vtrn_u8(r0.val[c], r1.val[c]), b = vtrn_u8(r2.val[c], r3.val[c]);
++        // one column of each block per register
++        const uint16x4x2_t even =
++                vtrn_u16(vreinterpret_u16_u8(a.val[0]), vreinterpret_u16_u8(b.val[0]));
++        const uint16x4x2_t odd =
++                vtrn_u16(vreinterpret_u16_u8(a.val[1]), vreinterpret_u16_u8(b.val[1]));
++        const uint32x2x2_t left =
++                vtrn_u32(vreinterpret_u32_u16(even.val[0]), vreinterpret_u32_u16(odd.val[0]));
++        const uint32x2x2_t right =
++                vtrn_u32(vreinterpret_u32_u16(even.val[1]), vreinterpret_u32_u16(odd.val[1]));
++        t[0].c[c] = vreinterpretq_u8_u32(vcombine_u32(left.val[0], right.val[0]));
++        t[1].c[c] = vreinterpretq_u8_u32(vcombine_u32(left.val[1], right.val[1]));
++    }
++}
++
++/** @brief Adds up a vector. @param v values @return the sum */
++inline uint32_t sum(uint32x4_t v) {
++    const uint32x2_t s = vadd_u32(vget_low_u32(v), vget_high_u32(v));
++    return vget_lane_u32(vpadd_u32(s, s), 0);
++}
++
++/** @brief Writes a number with the highest byte first. @param p target @param v number @return
++ * nothing */
++inline void put32(uint8_t* p, uint32_t v) {
++    v = __builtin_bswap32(v);
++    memcpy(p, &v, 4);
++}
++
++// ------------------------------------------------------------------------------------- colours
++
++// The brightness steps of the eight tables, times 3: they are compared with the sum of 3 channels.
++constexpr uint16_t kStep[8][2] = {{6, 24},   {15, 51},  {27, 87},  {39, 126},
++                                  {54, 180}, {72, 240}, {99, 318}, {141, 549}};
++
++// The tables worth trying: those with a large step near the largest distance from the base colour,
++// and some with a small step near it, for texels that all have the same distance.
++constexpr uint8_t kCandidates[8][4] = {{0, 1, 2, 3}, {0, 1, 2, 4}, {1, 2, 4, 5}, {1, 2, 5, 6},
++                                       {2, 3, 6, 7}, {2, 3, 4, 7}, {3, 4, 5, 6}, {4, 5, 6, 7}};
++// Which of these four belong to a distance, by the distance / 8
++constexpr uint8_t kCandidatesFor[36] = {0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 2, 3, 3, 4, 4, 4, 4, 4,
++                                        4, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7};
++
++/**
++ * @brief  Squared error of half a block with one of the tables
++ * @param  d  distances from the base colour (sum of the channels, without sign)
++ * @param  t  table
++ * @return four parts of the sum
++ */
++inline uint32x4_t tableError(uint16x8_t d, int t) {
++    const uint16x8_t m = vminq_u16(vabdq_u16(d, vld1q_dup_u16(&kStep[t][0])),
++                                   vabdq_u16(d, vld1q_dup_u16(&kStep[t][1])));
++    return vmlal_u16(vmull_u16(vget_low_u16(m), vget_low_u16(m)), vget_high_u16(m),
++                     vget_high_u16(m));
++}
++
++/**
++ * @brief  Finds the table with the best brightness steps for half a block
++ * @param  d      distances from the base colour (sum of the channels, without sign)
++ * @param  most   the largest one
++ * @param  error  the squared error is added to this
++ * @return number of the table
++ */
++inline int bestTable(uint16x8_t d, unsigned most, uint32_t* error) {
++    if (most <= 10) { // no other table has such small steps
++        *error += sum(tableError(d, 0));
++        return 0;
++    }
++    const uint8_t* c = kCandidates[kCandidatesFor[std::min(most >> 3, 35u)]];
++    uint32x2_t part[4];
++    for (int i = 0; i < 4; i++) {
++        const uint32x4_t e = tableError(d, c[i]);
++        part[i] = vadd_u32(vget_low_u32(e), vget_high_u32(e));
++    }
++    uint32_t v[4];
++    vst1q_u32(v, vcombine_u32(vpadd_u32(part[0], part[1]), vpadd_u32(part[2], part[3])));
++    int best = 0;
++    for (int i = 1; i < 4; i++) {
++        if (v[i] < v[best]) best = i;
++    }
++    *error += v[best];
++    return c[best];
++}
++
++/**
++ * @brief  Writes a block as a plane: the colours at three corners, everything else is interpolated
++ * @param  corner  colours times 80 at (0,0), (4,0) and (0,4), by corner and channel
++ * @param  out     receives 8 bytes
++ * @return nothing
++ */
++void putPlane(const int corner[3][3], uint8_t* out) {
++    unsigned q[3][3]; // red and blue have 6 bits, green 7
++    for (int i = 0; i < 3; i++) {
++        for (int c = 0; c < 3; c++) {
++            const unsigned v = std::min(std::max(corner[i][c], 0), 80 * 255);
++            q[i][c] = (v * (c == 1 ? 127 : 63) + 40 * 255) / (80 * 255);
++        }
++    }
++    const unsigned ro = q[0][0], go = q[0][1], bo = q[0][2];
++    // The mode is marked by a difference of blue that leads out of the range 0..31, and red and
++    // green must not do that. Bits without a meaning of their own see to it.
++    auto signed3 = [](unsigned v) { return static_cast<int>(v & 3) - static_cast<int>(v & 4); };
++    const unsigned r = static_cast<int>(ro >> 2) + signed3((ro & 3) << 1 | go >> 6) < 0;
++    const unsigned g = static_cast<int>(go >> 2 & 15) + signed3((go & 3) << 1 | bo >> 5) < 0;
++    const bool up = (bo >> 3 & 3) + (bo >> 1 & 3) > 3;
++    put32(out,
++          r << 31 | ro << 25 | (go >> 6) << 24 | g << 23 | (go & 63) << 17 | (bo >> 5) << 16 |
++                  (up ? 7u : 0u) << 13 | (bo >> 3 & 3) << 11 | (up ? 0u : 1u) << 10 |
++                  (bo & 7) << 7 | (q[1][0] >> 1) << 2 | 2 | (q[1][0] & 1));
++    put32(out + 4, q[1][1] << 25 | q[1][2] << 19 | q[2][0] << 13 | q[2][1] << 6 | q[2][2]);
++}
++
++/**
++ * @brief  Encodes the colours of a block
++ * @param  t    texels
++ * @param  out  receives 8 bytes
++ * @return nothing
++ */
++void encodeColor(const Texels& t, uint8_t* out) {
++    // Sums of the rows, the columns and the squares
++    uint16_t rows[3][4], cols[3][4];
++    uint32x4_t squares = vdupq_n_u32(0);
++    for (int c = 0; c < 3; c++) {
++        const uint8x8_t lo = vget_low_u8(t.c[c]), hi = vget_high_u8(t.c[c]);
++        const uint16x8_t s = vaddl_u8(lo, hi);
++        vst1_u16(rows[c], vadd_u16(vget_low_u16(s), vget_high_u16(s)));
++        vst1_u16(cols[c], vmovn_u32(vpaddlq_u16(vpaddlq_u8(t.c[c]))));
++        squares = vpadalq_u16(squares, vmull_u8(lo, lo));
++        squares = vpadalq_u16(squares, vmull_u8(hi, hi));
++    }
++
++    // Two halves, side by side or one above the other: the way in which they differ more.
++    int half[2][3], total[3], sideways = 0, upright = 0;
++    for (int c = 0; c < 3; c++) {
++        const int left = cols[c][0] + cols[c][1], top = rows[c][0] + rows[c][1];
++        total[c] = left + cols[c][2] + cols[c][3];
++        const int dh = 2 * left - total[c], dv = 2 * top - total[c];
++        sideways += dh * dh;
++        upright += dv * dv;
++    }
++    const bool stacked = upright > sideways;
++    for (int c = 0; c < 3; c++) {
++        half[0][c] = stacked ? rows[c][0] + rows[c][1] : cols[c][0] + cols[c][1];
++        half[1][c] = total[c] - half[0][c];
++    }
++
++    // Their base colours: with 5 bits if the second one is near enough to the first, else with 4
++    int base[2][3];
++    uint32_t head = 0;
++    bool near = true;
++    for (int c = 0; c < 3; c++) {
++        const int a = (((half[0][c] + 4) >> 3) * 249 + 1014) >> 11,
++                  b = (((half[1][c] + 4) >> 3) * 249 + 1014) >> 11;
++        near &= b - a >= -4 && b - a <= 3;
++        base[0][c] = a << 3 | a >> 2;
++        base[1][c] = b << 3 | b >> 2;
++        head |= static_cast<uint32_t>(a << 3 | ((b - a) & 7)) << (24 - 8 * c);
++    }
++    if (!near) {
++        head = 0;
++        for (int c = 0; c < 3; c++) {
++            const int a = (((half[0][c] + 4) >> 3) * 15 + 135) >> 8,
++                      b = (((half[1][c] + 4) >> 3) * 15 + 135) >> 8;
++            base[0][c] = a * 17;
++            base[1][c] = b * 17;
++            head |= static_cast<uint32_t>(a << 4 | b) << (24 - 8 * c);
++        }
++    }
++
++    // The steps change all channels by the same amount, so only the sum of the channels counts.
++    const uint16_t s0 = base[0][0] + base[0][1] + base[0][2],
++                   s1 = base[1][0] + base[1][1] + base[1][2];
++    auto spread = [&](uint16_t first, uint16_t second,
++                      uint16x8_t v[2]) { // a value per half -> per texel
++        if (stacked) {
++            const uint32_t pair = first | first << 16, other = second | second << 16;
++            v[0] = v[1] =
++                    vreinterpretq_u16_u64(vdupq_n_u64(static_cast<uint64_t>(other) << 32 | pair));
++        } else {
++            v[0] = vdupq_n_u16(first);
++            v[1] = vdupq_n_u16(second);
++        }
++    };
++    uint16x8_t b[2], d[2];
++    int16x8_t diff[2];
++    spread(s0, s1, b);
++    diff[0] = vreinterpretq_s16_u16(
++            vsubq_u16(vaddw_u8(vaddl_u8(vget_low_u8(t.c[0]), vget_low_u8(t.c[1])),
++                               vget_low_u8(t.c[2])),
++                      b[0]));
++    diff[1] = vreinterpretq_s16_u16(
++            vsubq_u16(vaddw_u8(vaddl_u8(vget_high_u8(t.c[0]), vget_high_u8(t.c[1])),
++                               vget_high_u8(t.c[2])),
++                      b[1]));
++    d[0] = vreinterpretq_u16_s16(vabsq_s16(diff[0]));
++    d[1] = vreinterpretq_u16_s16(vabsq_s16(diff[1]));
++
++    uint32_t error = 0;
++    uint16x8_t part[2] = {d[0], d[1]}; // the halves
++    if (stacked) {
++        const uint32x4x2_t h = vuzpq_u32(vreinterpretq_u32_u16(d[0]), vreinterpretq_u32_u16(d[1]));
++        part[0] = vreinterpretq_u16_u32(h.val[0]);
++        part[1] = vreinterpretq_u16_u32(h.val[1]);
++    }
++    uint16x4_t most = vpmax_u16(vmax_u16(vget_low_u16(part[0]), vget_high_u16(part[0])),
++                                vmax_u16(vget_low_u16(part[1]), vget_high_u16(part[1])));
++    most = vpmax_u16(most, most);
++    const uint32_t largest = vget_lane_u32(vreinterpret_u32_u16(most), 0);
++    const int table[2] = {bestTable(part[0], largest & 0xffff, &error),
++                          bestTable(part[1], largest >> 16, &error)};
++
++    // Would a plane be better? Compare the sums of the squared errors of all channels.
++    uint32x4_t dd = vmull_u16(vget_low_u16(d[0]), vget_low_u16(d[0]));
++    dd = vmlal_u16(dd, vget_high_u16(d[0]), vget_high_u16(d[0]));
++    dd = vmlal_u16(dd, vget_low_u16(d[1]), vget_low_u16(d[1]));
++    dd = vmlal_u16(dd, vget_high_u16(d[1]), vget_high_u16(d[1]));
++    static constexpr int kRounding = 48; // of the plane's corners
++    const int all = sum(squares);
++    int halves = all + (static_cast<int>(error) - static_cast<int>(sum(dd))) / 3;
++    for (int c = 0; c < 3; c++) {
++        halves += 8 * (base[0][c] * base[0][c] + base[1][c] * base[1][c]) -
++                2 * (base[0][c] * half[0][c] + base[1][c] * half[1][c]);
++    }
++    if (halves > kRounding) {
++        int plane = 0, slope[3][2];
++        for (int c = 0; c < 3; c++) {
++            const int x = 3 * (cols[c][3] - cols[c][0]) + cols[c][2] - cols[c][1];
++            const int y = 3 * (rows[c][3] - rows[c][0]) + rows[c][2] - rows[c][1];
++            plane += 5 * total[c] * total[c] + x * x + y * y;
++            slope[c][0] = x;
++            slope[c][1] = y;
++        }
++        if (all - plane / 80 + kRounding < halves) {
++            int corner[3][3];
++            for (int c = 0; c < 3; c++) {
++                corner[0][c] = 5 * total[c] - 3 * (slope[c][0] + slope[c][1]);
++                corner[1][c] = corner[0][c] + 8 * slope[c][0];
++                corner[2][c] = corner[0][c] + 8 * slope[c][1];
++            }
++            putPlane(corner, out);
++            return;
++        }
++    }
++
++    // Two bits per texel: darker than the base colour, and the large step
++    uint16x8_t limit[2];
++    spread((kStep[table[0]][0] + kStep[table[0]][1]) / 2,
++           (kStep[table[1]][0] + kStep[table[1]][1]) / 2, limit);
++    static constexpr uint8_t kBit[8] = {1, 2, 4, 8, 16, 32, 64, 128};
++    const uint8x8_t bit = vld1_u8(kBit);
++    const uint8x8_t l0 = vand_u8(vmovn_u16(vcgtq_u16(d[0], limit[0])), bit);
++    const uint8x8_t l1 = vand_u8(vmovn_u16(vcgtq_u16(d[1], limit[1])), bit);
++    const uint8x8_t m0 = vand_u8(vmovn_u16(vcltq_s16(diff[0], vdupq_n_s16(0))), bit);
++    const uint8x8_t m1 = vand_u8(vmovn_u16(vcltq_s16(diff[1], vdupq_n_s16(0))), bit);
++    const uint8x8_t p = vpadd_u8(vpadd_u8(l0, l1), vpadd_u8(m0, m1));
++    const uint32_t bits = vget_lane_u32(vreinterpret_u32_u8(vpadd_u8(p, p)), 0);
++    put32(out, head | table[0] << 5 | table[1] << 2 | (near ? 2 : 0) | (stacked ? 1 : 0));
++    put32(out + 4, bits);
++}
++
++// --------------------------------------------------------------------------------------- alpha
++
++constexpr int8_t kAlphaStep[16][8] =
++        {{-3, -6, -9, -15, 2, 5, 8, 14}, {-3, -7, -10, -13, 2, 6, 9, 12},
++         {-2, -5, -8, -13, 1, 4, 7, 12}, {-2, -4, -6, -13, 1, 3, 5, 12},
++         {-3, -6, -8, -12, 2, 5, 7, 11}, {-3, -7, -9, -11, 2, 6, 8, 10},
++         {-4, -7, -8, -11, 3, 6, 7, 10}, {-3, -5, -8, -11, 2, 4, 7, 10},
++         {-2, -6, -8, -10, 1, 5, 7, 9},  {-2, -5, -8, -10, 1, 4, 7, 9},
++         {-2, -4, -8, -10, 1, 3, 7, 9},  {-2, -5, -7, -10, 1, 4, 6, 9},
++         {-3, -4, -7, -10, 2, 3, 6, 9},  {-1, -2, -3, -10, 0, 1, 2, 9},
++         {-4, -6, -8, -9, 3, 5, 7, 8},   {-3, -5, -7, -9, 2, 4, 6, 8}};
++// The tables that are tried
++constexpr uint8_t kAlphaTables[8] = {0, 2, 3, 5, 8, 10, 13, 15};
++
++/**
++ * @brief  Encodes the alpha values of a block
++ * @param  a    the values
++ * @param  out  receives 8 bytes
++ * @return nothing
++ */
++void encodeAlpha(uint8x16_t a, uint8_t* out) {
++    uint8x8_t lo = vpmin_u8(vget_low_u8(a), vget_high_u8(a)),
++              hi = vpmax_u8(vget_low_u8(a), vget_high_u8(a));
++    for (int i = 0; i < 3; i++) {
++        lo = vpmin_u8(lo, lo);
++        hi = vpmax_u8(hi, hi);
++    }
++    const int least = vget_lane_u8(lo, 0), most = vget_lane_u8(hi, 0);
++
++    if (least == most) { // table 13 has the step 0
++        out[0] = least;
++        out[1] = 1 << 4 | 13;
++        memcpy(out + 2, "\x92\x49\x24\x92\x49\x24", 6);
++        return;
++    }
++    uint32_t bestError = ~0u;
++    int bestTable = 0, bestFactor = 1, bestBase = 0;
++    for (const int i : kAlphaTables) {
++        const int8_t* s = kAlphaStep[i];
++        const int span = s[7] - s[3], range = most - least;
++        const int factor = std::min(std::max((range + span / 2) / span, 1), 15);
++        const int base =
++                std::min(std::max((least + most - (s[3] + s[7]) * factor + 1) >> 1, 0), 255);
++        uint8x16_t d = vdupq_n_u8(255);
++        for (int k = 0; k < 8; k++) {
++            const int v = std::min(std::max(base + s[k] * factor, 0), 255);
++            d = vminq_u8(d, vabdq_u8(a, vdupq_n_u8(v)));
++        }
++        uint32x4_t e = vpaddlq_u16(vmull_u8(vget_low_u8(d), vget_low_u8(d)));
++        e = vpadalq_u16(e, vmull_u8(vget_high_u8(d), vget_high_u8(d)));
++        const uint32_t error = sum(e);
++        if (error < bestError) {
++            bestError = error;
++            bestTable = i;
++            bestFactor = factor;
++            bestBase = base;
++            if (!error) break;
++        }
++    }
++    uint8x16_t d = vdupq_n_u8(255), index = vdupq_n_u8(0);
++    for (int k = 0; k < 8; k++) {
++        const int v = std::min(std::max(bestBase + kAlphaStep[bestTable][k] * bestFactor, 0), 255);
++        const uint8x16_t e = vabdq_u8(a, vdupq_n_u8(v)), better = vcltq_u8(e, d);
++        index = vbslq_u8(better, vdupq_n_u8(k), index);
++        d = vminq_u8(d, e);
++    }
++    uint8_t n[16];
++    vst1q_u8(n, index);
++    uint64_t bits = 0;
++    for (const uint8_t v : n) bits = bits << 3 | v;
++    out[0] = bestBase;
++    out[1] = bestFactor << 4 | bestTable;
++    for (int i = 0; i < 6; i++) out[2 + i] = bits >> (40 - 8 * i);
++}
++
++} // namespace
++
++void etc2EncodeRow(const uint8_t* in, size_t stride, int blocks, uint8_t* out) {
++    for (int i = 0; i < blocks; i += 2, in += 32) {
++        Texels t[2];
++        load(in, stride, t);
++        for (int k = 0; k < 2 && i + k < blocks; k++, out += 16) {
++            encodeAlpha(t[k].c[3], out);
++            encodeColor(t[k], out + 8);
++        }
++    }
++}
++
++} // namespace gles
++} // namespace android
++
++#endif // __ARM_NEON
+diff --git a/opengl/libs/GLES2/etc2_encoder.h b/opengl/libs/GLES2/etc2_encoder.h
+new file mode 100644
+index 0000000000..3c62665460
+--- /dev/null
++++ b/opengl/libs/GLES2/etc2_encoder.h
+@@ -0,0 +1,37 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#pragma once
++
++#include <stddef.h>
++#include <stdint.h>
++
++namespace android {
++namespace gles {
++
++/**
++ * @brief  Encodes a row of 4x4 blocks as GL_COMPRESSED_RGBA8_ETC2_EAC, made for speed (with NEON)
++ * @param  in      4 rows of RGBA8 texels; if the number of blocks is odd, the 4 texels behind the
++ *                 last one are read as well
++ * @param  stride  bytes from one row to the next
++ * @param  blocks  number of blocks
++ * @param  out     receives 16 bytes per block
++ * @return nothing
++ */
++void etc2EncodeRow(const uint8_t* in, size_t stride, int blocks, uint8_t* out);
++
++} // namespace gles
++} // namespace android
+diff --git a/opengl/libs/GLES2/gl2.cpp b/opengl/libs/GLES2/gl2.cpp
+index 090100fccf..7285ebbc86 100644
+--- a/opengl/libs/GLES2/gl2.cpp
++++ b/opengl/libs/GLES2/gl2.cpp
+@@ -28,6 +28,7 @@
+ #include <cutils/properties.h>
+ 
+ #include "../hooks.h"
++#include "astc_emulation.h"
+ #include "shader_rewrite.h"
+ #include "../egl_impl.h"
+ 
+@@ -573,3 +574,146 @@ void glShaderSource(GLuint shader, GLsizei count, const GLchar *const *string,
+     const GLint len = static_cast<GLint>(src.size());
+     __glShaderSource(shader, 1, &ptr, &len);
+ }
++
++/*
++ * The functions for compressed textures are wrapped because GPUs like the Adreno 3xx can't read
++ * ASTC textures, but some games have no others: these are converted to ETC2 (see astc_emulation.h).
++ */
++
++extern "C" {
++void __glCompressedTexImage2D(GLenum target, GLint level, GLenum internalformat, GLsizei width,
++                              GLsizei height, GLint border, GLsizei imageSize, const void* data);
++void __glCompressedTexImage3D(GLenum target, GLint level, GLenum internalformat, GLsizei width,
++                              GLsizei height, GLsizei depth, GLint border, GLsizei imageSize,
++                              const void* data);
++void __glCompressedTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset,
++                                 GLsizei width, GLsizei height, GLenum format, GLsizei imageSize,
++                                 const void* data);
++void __glCompressedTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset,
++                                 GLint zoffset, GLsizei width, GLsizei height, GLsizei depth,
++                                 GLenum format, GLsizei imageSize, const void* data);
++void __glTexStorage2D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width,
++                      GLsizei height);
++void __glTexStorage3D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width,
++                      GLsizei height, GLsizei depth);
++void __glTexStorage2DEXT(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width,
++                         GLsizei height);
++void __glTexStorage3DEXT(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width,
++                         GLsizei height, GLsizei depth);
++}
++
++/**
++ * @brief glCompressedTexImage2D(), which also takes ASTC textures if the driver doesn't.
++ * @param see OpenGL ES.
++ * @return nothing.
++ */
++void glCompressedTexImage2D(GLenum target, GLint level, GLenum internalformat, GLsizei width,
++                            GLsizei height, GLint border, GLsizei imageSize, const void* data) {
++    if (android::gles::emulatesAstc(internalformat)) {
++        return android::gles::astcTexImage2D(target, level, internalformat, width, height, border,
++                                             imageSize, data);
++    }
++    __glCompressedTexImage2D(target, level, internalformat, width, height, border, imageSize, data);
++}
++
++/**
++ * @brief glCompressedTexImage3D(), which also takes ASTC textures if the driver doesn't.
++ * @param see OpenGL ES.
++ * @return nothing.
++ */
++void glCompressedTexImage3D(GLenum target, GLint level, GLenum internalformat, GLsizei width,
++                            GLsizei height, GLsizei depth, GLint border, GLsizei imageSize,
++                            const void* data) {
++    if (android::gles::emulatesAstc(internalformat)) {
++        return android::gles::astcTexImage3D(target, level, internalformat, width, height, depth,
++                                             border, imageSize, data);
++    }
++    __glCompressedTexImage3D(target, level, internalformat, width, height, depth, border, imageSize,
++                             data);
++}
++
++/**
++ * @brief glCompressedTexSubImage2D(), which also takes ASTC textures if the driver doesn't.
++ * @param see OpenGL ES.
++ * @return nothing.
++ */
++void glCompressedTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset,
++                               GLsizei width, GLsizei height, GLenum format, GLsizei imageSize,
++                               const void* data) {
++    if (android::gles::emulatesAstc(format)) {
++        return android::gles::astcTexSubImage2D(target, level, xoffset, yoffset, width, height,
++                                                format, imageSize, data);
++    }
++    __glCompressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, imageSize,
++                                data);
++}
++
++/**
++ * @brief glCompressedTexSubImage3D(), which also takes ASTC textures if the driver doesn't.
++ * @param see OpenGL ES.
++ * @return nothing.
++ */
++void glCompressedTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset,
++                               GLint zoffset, GLsizei width, GLsizei height, GLsizei depth,
++                               GLenum format, GLsizei imageSize, const void* data) {
++    if (android::gles::emulatesAstc(format)) {
++        return android::gles::astcTexSubImage3D(target, level, xoffset, yoffset, zoffset, width,
++                                                height, depth, format, imageSize, data);
++    }
++    __glCompressedTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth,
++                                format, imageSize, data);
++}
++
++/**
++ * @brief glTexStorage2D(), which also takes ASTC textures if the driver doesn't.
++ * @param see OpenGL ES.
++ * @return nothing.
++ */
++void glTexStorage2D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width,
++                    GLsizei height) {
++    if (android::gles::emulatesAstc(internalformat)) {
++        return android::gles::astcTexStorage2D(target, levels, internalformat, width, height);
++    }
++    __glTexStorage2D(target, levels, internalformat, width, height);
++}
++
++/**
++ * @brief glTexStorage3D(), which also takes ASTC textures if the driver doesn't.
++ * @param see OpenGL ES.
++ * @return nothing.
++ */
++void glTexStorage3D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width,
++                    GLsizei height, GLsizei depth) {
++    if (android::gles::emulatesAstc(internalformat)) {
++        return android::gles::astcTexStorage3D(target, levels, internalformat, width, height,
++                                               depth);
++    }
++    __glTexStorage3D(target, levels, internalformat, width, height, depth);
++}
++
++/**
++ * @brief glTexStorage2DEXT(), which also takes ASTC textures if the driver doesn't.
++ * @param see OpenGL ES.
++ * @return nothing.
++ */
++void glTexStorage2DEXT(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width,
++                       GLsizei height) {
++    if (android::gles::emulatesAstc(internalformat)) {
++        return android::gles::astcTexStorage2D(target, levels, internalformat, width, height);
++    }
++    __glTexStorage2DEXT(target, levels, internalformat, width, height);
++}
++
++/**
++ * @brief glTexStorage3DEXT(), which also takes ASTC textures if the driver doesn't.
++ * @param see OpenGL ES.
++ * @return nothing.
++ */
++void glTexStorage3DEXT(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width,
++                       GLsizei height, GLsizei depth) {
++    if (android::gles::emulatesAstc(internalformat)) {
++        return android::gles::astcTexStorage3D(target, levels, internalformat, width, height,
++                                               depth);
++    }
++    __glTexStorage3DEXT(target, levels, internalformat, width, height, depth);
++}
+diff --git a/opengl/libs/GLES2/gl2_api.in b/opengl/libs/GLES2/gl2_api.in
+index 575924eb06..c80d41a8bd 100644
+--- a/opengl/libs/GLES2/gl2_api.in
++++ b/opengl/libs/GLES2/gl2_api.in
+@@ -61,10 +61,10 @@ void API_ENTRY(glColorMask)(GLboolean red, GLboolean green, GLboolean blue, GLbo
+ void API_ENTRY(glCompileShader)(GLuint shader) {
+     CALL_GL_API(glCompileShader, shader);
+ }
+-void API_ENTRY(glCompressedTexImage2D)(GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLint border, GLsizei imageSize, const void *data) {
++void API_ENTRY(__glCompressedTexImage2D)(GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLint border, GLsizei imageSize, const void *data) {
+     CALL_GL_API(glCompressedTexImage2D, target, level, internalformat, width, height, border, imageSize, data);
+ }
+-void API_ENTRY(glCompressedTexSubImage2D)(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLsizei imageSize, const void *data) {
++void API_ENTRY(__glCompressedTexSubImage2D)(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLsizei imageSize, const void *data) {
+     CALL_GL_API(glCompressedTexSubImage2D, target, level, xoffset, yoffset, width, height, format, imageSize, data);
+ }
+ void API_ENTRY(glCopyTexImage2D)(GLenum target, GLint level, GLenum internalformat, GLint x, GLint y, GLsizei width, GLsizei height, GLint border) {
+@@ -439,10 +439,10 @@ void API_ENTRY(glTexSubImage3D)(GLenum target, GLint level, GLint xoffset, GLint
+ void API_ENTRY(glCopyTexSubImage3D)(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLint x, GLint y, GLsizei width, GLsizei height) {
+     CALL_GL_API(glCopyTexSubImage3D, target, level, xoffset, yoffset, zoffset, x, y, width, height);
+ }
+-void API_ENTRY(glCompressedTexImage3D)(GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth, GLint border, GLsizei imageSize, const void *data) {
++void API_ENTRY(__glCompressedTexImage3D)(GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth, GLint border, GLsizei imageSize, const void *data) {
+     CALL_GL_API(glCompressedTexImage3D, target, level, internalformat, width, height, depth, border, imageSize, data);
+ }
+-void API_ENTRY(glCompressedTexSubImage3D)(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLsizei imageSize, const void *data) {
++void API_ENTRY(__glCompressedTexSubImage3D)(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLsizei imageSize, const void *data) {
+     CALL_GL_API(glCompressedTexSubImage3D, target, level, xoffset, yoffset, zoffset, width, height, depth, format, imageSize, data);
+ }
+ void API_ENTRY(glGenQueries)(GLsizei n, GLuint *ids) {
+@@ -727,10 +727,10 @@ void API_ENTRY(glInvalidateFramebuffer)(GLenum target, GLsizei numAttachments, c
+ void API_ENTRY(glInvalidateSubFramebuffer)(GLenum target, GLsizei numAttachments, const GLenum *attachments, GLint x, GLint y, GLsizei width, GLsizei height) {
+     CALL_GL_API(glInvalidateSubFramebuffer, target, numAttachments, attachments, x, y, width, height);
+ }
+-void API_ENTRY(glTexStorage2D)(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height) {
++void API_ENTRY(__glTexStorage2D)(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height) {
+     CALL_GL_API(glTexStorage2D, target, levels, internalformat, width, height);
+ }
+-void API_ENTRY(glTexStorage3D)(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth) {
++void API_ENTRY(__glTexStorage3D)(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth) {
+     CALL_GL_API(glTexStorage3D, target, levels, internalformat, width, height, depth);
+ }
+ void API_ENTRY(glGetInternalformativ)(GLenum target, GLenum internalformat, GLenum pname, GLsizei bufSize, GLint *params) {
+diff --git a/opengl/libs/GLES2/gl2ext_api.in b/opengl/libs/GLES2/gl2ext_api.in
+index fd5771b4a6..e6f3fe94c0 100644
+--- a/opengl/libs/GLES2/gl2ext_api.in
++++ b/opengl/libs/GLES2/gl2ext_api.in
+@@ -766,10 +766,10 @@ void API_ENTRY(glTexBufferRangeEXT)(GLenum target, GLenum internalformat, GLuint
+ void API_ENTRY(glTexStorage1DEXT)(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width) {
+     CALL_GL_API(glTexStorage1DEXT, target, levels, internalformat, width);
+ }
+-void API_ENTRY(glTexStorage2DEXT)(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height) {
++void API_ENTRY(__glTexStorage2DEXT)(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height) {
+     CALL_GL_API(glTexStorage2DEXT, target, levels, internalformat, width, height);
+ }
+-void API_ENTRY(glTexStorage3DEXT)(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth) {
++void API_ENTRY(__glTexStorage3DEXT)(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth) {
+     CALL_GL_API(glTexStorage3DEXT, target, levels, internalformat, width, height, depth);
+ }
+ void API_ENTRY(glTextureStorage1DEXT)(GLuint texture, GLenum target, GLsizei levels, GLenum internalformat, GLsizei width) {
+diff --git a/opengl/libs/egl_impl.h b/opengl/libs/egl_impl.h
+index 0af050175b..c5cbad2c44 100644
+--- a/opengl/libs/egl_impl.h
++++ b/opengl/libs/egl_impl.h
+@@ -32,6 +32,8 @@ namespace android {
+ EGLAPI const GLubyte * egl_get_string_for_current_context(GLenum name);
+ EGLAPI const GLubyte * egl_get_string_for_current_context(GLenum name, GLuint index);
+ EGLAPI GLint egl_get_num_extensions_for_current_context();
++// Whether the wrapper, not the driver, offers ASTC textures to the current context
++EGLAPI bool egl_offers_astc_to_current_context();
+ EGLAPI egl_connection_t* egl_get_connection();
+ 
+ // ----------------------------------------------------------------------------
+-- 
+2.55.0
+

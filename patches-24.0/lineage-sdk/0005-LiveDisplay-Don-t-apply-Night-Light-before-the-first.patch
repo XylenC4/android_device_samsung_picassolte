@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 19:48:20 +0100
+Subject: [PATCH 5/8] LiveDisplay: Don't apply Night Light before the first
+ update
+
+ColorTemperatureController applied the hardware Night Light tint in
+onStart(), before LiveDisplayService hands features their state. When
+Night Light was on at boot, the color animation read the missing state
+and the NullPointerException crashed system_server on every boot. Apply
+it from onUpdate() and ignore setting changes until then.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I324995fa0ea20f160eacf3ed0740a0f21bee22e7
+---
+ .../internal/display/ColorTemperatureController.java   | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/lineage/lib/main/java/org/lineageos/platform/internal/display/ColorTemperatureController.java b/lineage/lib/main/java/org/lineageos/platform/internal/display/ColorTemperatureController.java
+index ed9154d3..51bf919f 100644
+--- a/lineage/lib/main/java/org/lineageos/platform/internal/display/ColorTemperatureController.java
++++ b/lineage/lib/main/java/org/lineageos/platform/internal/display/ColorTemperatureController.java
+@@ -85,6 +85,8 @@ public class ColorTemperatureController extends LiveDisplayFeature {
+     private final float[] mNightLightCoefficientsNative;
+     private final int mNightLightDefaultTemperature;
+     private float[] mNightLightRgb = new float[] { 1.0f, 1.0f, 1.0f };
++    /** Set by the first onUpdate(): LiveDisplay's state exists from then on. */
++    private boolean mStateReady;
+ 
+     public ColorTemperatureController(Context context,
+             Handler handler, DisplayHardwareController displayHardware) {
+@@ -131,8 +133,9 @@ public class ColorTemperatureController extends LiveDisplayFeature {
+     @Override
+     public void onStart() {
+         if (mNightLightInHardware) {
++            // Applied from onUpdate(): LiveDisplay's state (screen on, etc.) isn't set yet here,
++            // and the color animation reads it.
+             registerSettings(NIGHT_DISPLAY_ACTIVATED, NIGHT_DISPLAY_COLOR_TEMPERATURE);
+-            updateNightLight();
+             return;
+         }
+         if (!mUseTemperatureAdjustment) {
+@@ -162,6 +165,7 @@ public class ColorTemperatureController extends LiveDisplayFeature {
+     @Override
+     protected void onUpdate() {
+         if (mNightLightInHardware) {
++            mStateReady = true;
+             updateNightLight();
+             return;
+         }
+@@ -222,6 +226,10 @@ public class ColorTemperatureController extends LiveDisplayFeature {
+      * Night Light's own settings, so ColorDisplayService doesn't need a SurfaceFlinger matrix.
+      */
+     private synchronized void updateNightLight() {
++        if (!mStateReady) {
++            // A settings change before LiveDisplay's first update: onUpdate() applies it.
++            return;
++        }
+         final boolean activated = Settings.Secure.getIntForUser(mContext.getContentResolver(),
+                 Settings.Secure.NIGHT_DISPLAY_ACTIVATED, 0, UserHandle.USER_CURRENT) == 1;
+         int cct = Settings.Secure.getIntForUser(mContext.getContentResolver(),
+-- 
+2.55.0
+

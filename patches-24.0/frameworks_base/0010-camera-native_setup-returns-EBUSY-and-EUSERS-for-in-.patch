@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: eirikr <151315375+Oichkatzelesfrettschen@users.noreply.github.com>
+Date: Mon, 28 Sep 2026 14:53:11 -0700
+Subject: [PATCH 10/77] camera: native_setup returns -EBUSY and -EUSERS for
+ in-use connect failures
+
+android_hardware_Camera_native_setup returned -EACCES for every failed
+connect, and LegacyExceptionUtils.throwOnServiceError maps -EACCES to
+ERROR_DISABLED, so a camera2 client opening camera 0 through the legacy shim
+while a higher-priority client held it saw CAMERA_DISABLED. native_setup
+reads the connect status and returns -EBUSY for ERROR_CAMERA_IN_USE and
+-EUSERS for ERROR_MAX_CAMERAS_IN_USE, which throwOnServiceError already maps
+to the matching service errors; the Camera constructor keeps its "Fail to
+connect to camera service" message for both. Needs frameworks/av
+camera-connect-service-status.
+
+Assisted-by: Claude Code (claude-opus-5-5)
+(cherry picked from commit e9ae122430e60daa362503ba6f54538dec5d0520)
+(cherry picked from commit 47d6c2dd4b9a9b75ec55b01e3dcaaf7f86c53ea1)
+Change-Id: I4ee86ebffc2dcaa35932315c7415d35b6ecf3710
+---
+ core/java/android/hardware/Camera.java |  4 +++-
+ core/jni/android_hardware_Camera.cpp   | 25 ++++++++++++++++++++++---
+ 2 files changed, 25 insertions(+), 4 deletions(-)
+
+diff --git a/core/java/android/hardware/Camera.java b/core/java/android/hardware/Camera.java
+index 14d8a2854..314581409 100644
+--- a/core/java/android/hardware/Camera.java
++++ b/core/java/android/hardware/Camera.java
+@@ -22,7 +22,9 @@ import static android.companion.virtual.VirtualDeviceParams.POLICY_TYPE_CAMERA;
+ import static android.content.Context.DEVICE_ID_DEFAULT;
+ import static android.system.OsConstants.EACCES;
+ import static android.system.OsConstants.EINVAL;
++import static android.system.OsConstants.EBUSY;
+ import static android.system.OsConstants.ENODEV;
++import static android.system.OsConstants.EUSERS;
+ 
+ import android.annotation.NonNull;
+ import android.annotation.Nullable;
+@@ -631,7 +633,7 @@ public class Camera {
+         if (checkInitErrors(err)) {
+             if (err == -EINVAL) {
+                 throw new RuntimeException("Parsing arguments failed");
+-            } else if (err == -EACCES) {
++            } else if (err == -EACCES || err == -EBUSY || err == -EUSERS) {
+                 throw new RuntimeException("Fail to connect to camera service");
+             } else if (err == -ENODEV) {
+                 throw new RuntimeException("Camera initialization failed");
+diff --git a/core/jni/android_hardware_Camera.cpp b/core/jni/android_hardware_Camera.cpp
+index 3d59d7329..89df2fa5c 100644
+--- a/core/jni/android_hardware_Camera.cpp
++++ b/core/jni/android_hardware_Camera.cpp
+@@ -660,6 +660,23 @@ static void android_hardware_Camera_getCameraInfo(JNIEnv *env, jobject thiz, jin
+             canDisableShutterSound);
+ }
+ 
++// Maps a failed ICameraService::connect status to the errno value that
++// LegacyExceptionUtils.throwOnServiceError translates back into the matching
++// ICameraService error. Every other failure keeps -EACCES, which reads as
++// ERROR_DISABLED there and as "Fail to connect to camera service" in the
++// Camera constructor.
++static jint connectFailureToStatus(const binder::Status& status) {
++    if (status.exceptionCode() == binder::Status::EX_SERVICE_SPECIFIC) {
++        switch (status.serviceSpecificErrorCode()) {
++            case hardware::ICameraService::ERROR_CAMERA_IN_USE:
++                return -EBUSY;
++            case hardware::ICameraService::ERROR_MAX_CAMERAS_IN_USE:
++                return -EUSERS;
++        }
++    }
++    return -EACCES;
++}
++
+ // connect to camera service
+ static jint android_hardware_Camera_native_setup(JNIEnv *env, jobject thiz, jobject weak_this,
+                                                  jint cameraId, jobject jCompatMode,
+@@ -681,10 +698,12 @@ static jint android_hardware_Camera_native_setup(JNIEnv *env, jobject thiz, jobj
+     }
+ 
+     int targetSdkVersion = android_get_application_target_sdk_version();
+-    sp<Camera> camera = Camera::connect(cameraId, targetSdkVersion, compatInfo, forceSlowJpegMode,
+-                                        clientAttribution, devicePolicy);
++    binder::Status connectStatus;
++    sp<Camera> camera = Camera::connect(cameraId, targetSdkVersion, compatInfo,
++                                        forceSlowJpegMode, clientAttribution, devicePolicy,
++                                        &connectStatus);
+     if (camera == NULL) {
+-        return -EACCES;
++        return connectFailureToStatus(connectStatus);
+     }
+ 
+     // make sure camera hardware is alive
+-- 
+2.55.0
+

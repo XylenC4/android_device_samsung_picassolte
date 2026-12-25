@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: XylenC4 <6434939+XylenC4@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 03:23:06 +0100
+Subject: [PATCH 21/24] init: Do not start console service when debuggable
+
+Port of SpinStudios77 lineage-23.2 commit.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I7506659c4b9b965ea8ad1edd78d05305451fd1a2
+---
+ rootdir/init.rc | 2 --
+ 1 file changed, 2 deletions(-)
+
+diff --git a/rootdir/init.rc b/rootdir/init.rc
+index 56024b939..4d6d435b6 100644
+--- a/rootdir/init.rc
++++ b/rootdir/init.rc
+@@ -1347,8 +1347,6 @@ on property:ro.debuggable=1
+     # Give reads to anyone for the accessibility trace folder on debug builds.
+     chmod 0775 /data/misc/a11ytrace
+ 
+-on init && property:ro.debuggable=1
+-    start console
+ 
+ # Allow other processes to run `snapshotctl` through `init`. This requires
+ # `set_prop` permission on `snapshotctl_prop`.
+-- 
+2.55.0
+

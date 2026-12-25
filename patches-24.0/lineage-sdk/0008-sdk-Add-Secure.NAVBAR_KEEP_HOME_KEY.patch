@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 07:56:31 +0100
+Subject: [PATCH 8/8] sdk: Add Secure.NAVBAR_KEEP_HOME_KEY
+
+Whether the hardware home button keeps working while the on-screen
+navigation bar replaces the hardware keys (System.FORCE_SHOW_NAVBAR).
+Off by default.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I846c3833b4d98113c05531d44ab5113b3bbc70f0
+(cherry picked from commit 625a539c476cd2a13ba32e5b4374d1f478eadf44)
+---
+ .../java/lineageos/providers/LineageSettings.java    | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/sdk/src/java/lineageos/providers/LineageSettings.java b/sdk/src/java/lineageos/providers/LineageSettings.java
+index ca9b4e13..986a5ac4 100644
+--- a/sdk/src/java/lineageos/providers/LineageSettings.java
++++ b/sdk/src/java/lineageos/providers/LineageSettings.java
+@@ -3012,6 +3012,17 @@ public final class LineageSettings {
+ 
+         /** @hide */
+         public static final Validator BERRY_BLACK_THEME_VALIDATOR = sBooleanValidator;
++
++        /**
++         * Whether the hardware home button keeps working while the on-screen navigation bar
++         * replaces the hardware keys ({@link System#FORCE_SHOW_NAVBAR}).
++         * 0 = off (default: every hardware navigation key is turned off), 1 = on
++         * @hide
++         */
++        public static final String NAVBAR_KEEP_HOME_KEY = "navbar_keep_home_key";
++
++        /** @hide */
++        public static final Validator NAVBAR_KEEP_HOME_KEY_VALIDATOR = sBooleanValidator;
+         // endregion
+ 
+         /**
+@@ -3043,6 +3054,7 @@ public final class LineageSettings {
+             VALIDATORS.put(NETWORK_TRAFFIC_SHOW_UNITS, NETWORK_TRAFFIC_SHOW_UNITS_VALIDATOR);
+             VALIDATORS.put(TRUST_WARNINGS, TRUST_WARNINGS_VALIDATOR);
+             VALIDATORS.put(VOLUME_PANEL_ON_LEFT, VOLUME_PANEL_ON_LEFT_VALIDATOR);
++            VALIDATORS.put(NAVBAR_KEEP_HOME_KEY, NAVBAR_KEEP_HOME_KEY_VALIDATOR);
+         }
+     }
+ 
+-- 
+2.55.0
+

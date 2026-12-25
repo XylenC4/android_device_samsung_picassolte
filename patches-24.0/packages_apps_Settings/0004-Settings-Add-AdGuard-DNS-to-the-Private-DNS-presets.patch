@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpinStudios77 <363664015+SpinStudios77@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 06:09:20 +0100
+Subject: [PATCH 4/7] Settings: Add AdGuard DNS to the Private DNS presets
+
+Offer AdGuard DNS (dns.adguard-dns.com) next to Cloudflare DNS in the
+Private DNS dialog, and show its name in the summary when selected.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ib9d95008956484bcfa8f3aec642fdc7fc3ecf001
+---
+ res/layout/private_dns_mode_dialog.xml              |  4 ++++
+ res/values/cm_strings.xml                           |  2 ++
+ .../network/PrivateDnsModeDialogPreference.java     | 13 +++++++++++++
+ .../network/PrivateDnsPreferenceController.java     |  4 ++++
+ 4 files changed, 23 insertions(+)
+
+diff --git a/res/layout/private_dns_mode_dialog.xml b/res/layout/private_dns_mode_dialog.xml
+index 3fc45dbbb8e..8a683ad0d0c 100644
+--- a/res/layout/private_dns_mode_dialog.xml
++++ b/res/layout/private_dns_mode_dialog.xml
+@@ -41,6 +41,10 @@
+                 android:id="@+id/private_dns_mode_cloudflare"
+                 layout="@layout/preference_widget_dialog_radiobutton"/>
+ 
++            <include
++                android:id="@+id/private_dns_mode_adguard"
++                layout="@layout/preference_widget_dialog_radiobutton"/>
++
+             <include
+                 android:id="@+id/private_dns_mode_opportunistic"
+                 layout="@layout/preference_widget_dialog_radiobutton"/>
+diff --git a/res/values/cm_strings.xml b/res/values/cm_strings.xml
+index 8b8d9ffa110..0ad3600961e 100644
+--- a/res/values/cm_strings.xml
++++ b/res/values/cm_strings.xml
+@@ -19,6 +19,8 @@
+     <string name="private_dns_mode_cloudflare" translatable="false">Cloudflare DNS</string>
+     <!-- Alternative: 1dot1dot1dot1.cloudflare-dns.com -->
+     <string name="private_dns_hostname_cloudflare" translatable="false">one.one.one.one</string>
++    <string name="private_dns_mode_adguard" translatable="false">AdGuard DNS</string>
++    <string name="private_dns_hostname_adguard" translatable="false">dns.adguard-dns.com</string>
+ 
+     <!-- Advanced keyboard settings -->
+     <string name="keyboard_extras_title">Extras</string>
+diff --git a/src/com/android/settings/network/PrivateDnsModeDialogPreference.java b/src/com/android/settings/network/PrivateDnsModeDialogPreference.java
+index 1c5258d935f..5964d050913 100644
+--- a/src/com/android/settings/network/PrivateDnsModeDialogPreference.java
++++ b/src/com/android/settings/network/PrivateDnsModeDialogPreference.java
+@@ -74,11 +74,13 @@ public class PrivateDnsModeDialogPreference extends CustomDialogPreferenceCompat
+ 
+     // Only used in Settings, update on additions to ConnectivitySettingsUtils
+     private static final int PRIVATE_DNS_MODE_CLOUDFLARE = 4;
++    private static final int PRIVATE_DNS_MODE_ADGUARD = 5;
+ 
+     static {
+         PRIVATE_DNS_MAP = new HashMap<>();
+         PRIVATE_DNS_MAP.put(PRIVATE_DNS_MODE_OFF, R.id.private_dns_mode_off);
+         PRIVATE_DNS_MAP.put(PRIVATE_DNS_MODE_CLOUDFLARE, R.id.private_dns_mode_cloudflare);
++        PRIVATE_DNS_MAP.put(PRIVATE_DNS_MODE_ADGUARD, R.id.private_dns_mode_adguard);
+         PRIVATE_DNS_MAP.put(PRIVATE_DNS_MODE_OPPORTUNISTIC, R.id.private_dns_mode_opportunistic);
+         PRIVATE_DNS_MAP.put(PRIVATE_DNS_MODE_PROVIDER_HOSTNAME, R.id.private_dns_mode_provider);
+     }
+@@ -148,6 +150,9 @@ public class PrivateDnsModeDialogPreference extends CustomDialogPreferenceCompat
+                     context.getString(R.string.private_dns_hostname_cloudflare);
+             if (privateDnsHostname.equals(cloudflareHostname)) {
+                 mMode = PRIVATE_DNS_MODE_CLOUDFLARE;
++            } else if (privateDnsHostname.equals(
++                    context.getString(R.string.private_dns_hostname_adguard))) {
++                mMode = PRIVATE_DNS_MODE_ADGUARD;
+             }
+         }
+         mRadioGroup = view.findViewById(R.id.private_dns_radio_group);
+@@ -160,6 +165,8 @@ public class PrivateDnsModeDialogPreference extends CustomDialogPreferenceCompat
+         final RadioButton cloudflareRadioButton =
+                 view.findViewById(R.id.private_dns_mode_cloudflare);
+         cloudflareRadioButton.setText(R.string.private_dns_mode_cloudflare);
++        final RadioButton adguardRadioButton = view.findViewById(R.id.private_dns_mode_adguard);
++        adguardRadioButton.setText(R.string.private_dns_mode_adguard);
+         final RadioButton opportunisticRadioButton =
+                 view.findViewById(R.id.private_dns_mode_opportunistic);
+         opportunisticRadioButton.setText(
+@@ -197,6 +204,8 @@ public class PrivateDnsModeDialogPreference extends CustomDialogPreferenceCompat
+             mMode = PRIVATE_DNS_MODE_OFF;
+         } else if (checkedId == R.id.private_dns_mode_cloudflare) {
+             mMode = PRIVATE_DNS_MODE_CLOUDFLARE;
++        } else if (checkedId == R.id.private_dns_mode_adguard) {
++            mMode = PRIVATE_DNS_MODE_ADGUARD;
+         } else if (checkedId == R.id.private_dns_mode_opportunistic) {
+             mMode = PRIVATE_DNS_MODE_OPPORTUNISTIC;
+         } else if (checkedId == R.id.private_dns_mode_provider) {
+@@ -292,6 +301,10 @@ public class PrivateDnsModeDialogPreference extends CustomDialogPreferenceCompat
+                     context.getString(R.string.private_dns_hostname_cloudflare);
+             ConnectivitySettingsManager.setPrivateDnsHostname(context, cloudflareHostname);
+             modeToSet = PRIVATE_DNS_MODE_PROVIDER_HOSTNAME;
++        } else if (mMode == PRIVATE_DNS_MODE_ADGUARD) {
++            ConnectivitySettingsManager.setPrivateDnsHostname(context,
++                    context.getString(R.string.private_dns_hostname_adguard));
++            modeToSet = PRIVATE_DNS_MODE_PROVIDER_HOSTNAME;
+         }
+ 
+         ConnectivitySettingsManager.setPrivateDnsMode(context, modeToSet);
+diff --git a/src/com/android/settings/network/PrivateDnsPreferenceController.java b/src/com/android/settings/network/PrivateDnsPreferenceController.java
+index 9a80d0d0b6b..f46495ca253 100644
+--- a/src/com/android/settings/network/PrivateDnsPreferenceController.java
++++ b/src/com/android/settings/network/PrivateDnsPreferenceController.java
+@@ -149,6 +149,10 @@ public class PrivateDnsPreferenceController extends BasePreferenceController
+                 if (privateDnsHostname.equals(cloudflareHostname)) {
+                     return res.getString(R.string.private_dns_mode_cloudflare);
+                 }
++                if (privateDnsHostname.equals(
++                        res.getString(R.string.private_dns_hostname_adguard))) {
++                    return res.getString(R.string.private_dns_mode_adguard);
++                }
+                 return privateDnsHostname;
+         }
+         return "";
+-- 
+2.55.0
+
